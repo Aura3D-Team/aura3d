@@ -1,0 +1,15 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  zig:
+    # The standard, unit tests, every example, and the libraries compiled for Windows and Android.
+    uses: ./.github/workflows/zig.yml
+    with:
+      siblings: zlinter zvkpu zender zui zound
+      build-args: -Dnaga=/usr/local/bin/naga
+    secrets: inherit

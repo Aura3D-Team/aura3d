@@ -1,0 +1,188 @@
+name: Zig
+
+# The one CI of every Zig repository of Aura3D-Team: zlinter, zvkpu, zender, zui, zound and aura3d. Each calls it from its
+# own .github/workflows/ci.yml:
+#
+#   jobs:
+#     zig:
+#       uses: Aura3D-Team/aura3d/.github/workflows/zig.yml@main
+#       with:
+#         siblings: zlinter zvkpu       # the repositories its build.zig.zon reaches by `../<name>`
+#       secrets: inherit
+#
+# Secrets, set once for the organization:
+# - AURA3D_REPOS_TOKEN: reads the private repositories. A repository's own GITHUB_TOKEN cannot clone its siblings.
+# - DOCKERHUB_USERNAME, DOCKERHUB_TOKEN: pull the vulkan-dev image.
+#
+# The jobs run in the vulkan-dev image, the same environment as local development: Vulkan SDK with validation layers,
+# lavapipe, naga and the Android NDK. Only Zig is installed here, at the version of `minimum_zig_version`.
+
+on:
+  workflow_call:
+    inputs:
+      repository:
+        description: The Aura3D-Team repository to check. Empty for the caller's.
+        type: string
+        default: ""
+      ref:
+        description: Its branch, tag or commit. Empty for the commit that triggered the caller.
+        type: string
+        default: ""
+      siblings:
+        description: Aura3D-Team repositories checked out next to it, at main, separated by spaces.
+        type: string
+        default: ""
+      build-args:
+        description: Arguments for every `zig build`, such as -Dnaga=/usr/local/bin/naga.
+        type: string
+        default: ""
+      targets:
+        description: Targets cross-compiled with `zig build`, separated by spaces.
+        type: string
+        default: x86_64-windows-gnu aarch64-linux-android
+      gpu-tests:
+        description: Also run `zig build test-gpu`, on lavapipe.
+        type: boolean
+        default: false
+      bench:
+        description: >-
+          Also run `zig build bench -- --report metrics.json` on lavapipe, in ReleaseFast, and keep the JSON report as
+          an artifact named metrics-<repository>.
+        type: boolean
+        default: false
+    secrets:
+      AURA3D_REPOS_TOKEN:
+        required: false
+      DOCKERHUB_USERNAME:
+        required: false
+      DOCKERHUB_TOKEN:
+        required: false
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  zig:
+    name: Zig
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    container:
+      image: arthurrl/vulkan-dev:lts
+      options: --user 0
+      credentials:
+        username: ${{ secrets.DOCKERHUB_USERNAME }}
+        password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+    env:
+      REPOSITORY: ${{ inputs.repository || github.event.repository.name }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          repository: Aura3D-Team/${{ env.REPOSITORY }}
+          ref: ${{ inputs.ref }}
+          # Into a folder of its own, so that `../<sibling>` in build.zig.zon finds the others.
+          path: ${{ env.REPOSITORY }}
+          token: ${{ secrets.AURA3D_REPOS_TOKEN || github.token }}
+          persist-credentials: false
+
+      - name: Checkout siblings
+        if: inputs.siblings != ''
+        env:
+          SIBLINGS: ${{ inputs.siblings }}
+          TOKEN: ${{ secrets.AURA3D_REPOS_TOKEN }}
+        run: |
+          set -eo pipefail
+          [ -n "$TOKEN" ] || { echo "::error::siblings need the AURA3D_REPOS_TOKEN secret: pass secrets: inherit" >&2; exit 1; }
+          for name in $SIBLINGS; do
+            git clone --quiet --depth 1 "https://x-access-token:${TOKEN}@github.com/Aura3D-Team/${name}.git" "$name"
+            git -C "$name" log -1 --format="$name at %h: %s"
+          done
+
+      - name: Read the Zig version
+        id: zig
+        run: |
+          set -eo pipefail
+          version=$(sed -n 's/^ *\.minimum_zig_version = "\(.*\)",$/\1/p' "$REPOSITORY/build.zig.zon")
+          [ -n "$version" ] || { echo "::error::no minimum_zig_version in $REPOSITORY/build.zig.zon" >&2; exit 1; }
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Zig
+        # Also caches the global Zig cache between runs. https://github.com/mlugg/setup-zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: ${{ steps.zig.outputs.version }}
+          cache-key: ${{ env.REPOSITORY }}
+
+      - name: Check the standard
+        # zlinter: PROJECT_STANDARDS.md, formatting included.
+        working-directory: ${{ env.REPOSITORY }}
+        env:
+          ARGS: ${{ inputs.build-args }}
+        run: zig build lint $ARGS
+
+      - name: Build
+        working-directory: ${{ env.REPOSITORY }}
+        env:
+          ARGS: ${{ inputs.build-args }}
+        run: zig build $ARGS
+
+      - name: Unit tests
+        working-directory: ${{ env.REPOSITORY }}
+        env:
+          ARGS: ${{ inputs.build-args }}
+        run: zig build test $ARGS
+
+      - name: Unit tests without memory
+        # zlinter's test runner: each allocation of each test fails once, and nothing may leak or crash.
+        working-directory: ${{ env.REPOSITORY }}
+        env:
+          ARGS: ${{ inputs.build-args }}
+        run: zig build test-leaks $ARGS
+
+      - name: Cross-compile
+        working-directory: ${{ env.REPOSITORY }}
+        env:
+          ARGS: ${{ inputs.build-args }}
+          TARGETS: ${{ inputs.targets }}
+        # Android finds the NDK through ANDROID_NDK_HOME, which the image sets.
+        run: |
+          set -eo pipefail
+          for target in $TARGETS; do
+            echo "::group::$target"
+            zig build -Dtarget="$target" $ARGS
+            echo "::endgroup::"
+          done
+
+      - name: GPU tests on lavapipe
+        if: inputs.gpu-tests
+        working-directory: ${{ env.REPOSITORY }}
+        env:
+          ARGS: ${{ inputs.build-args }}
+          # Mesa's CPU driver: no GPU on the runner. A debug build turns validation on, and a validation error fails
+          # the tests.
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+        run: zig build test-gpu $ARGS
+
+      - name: Benchmark on lavapipe
+        if: inputs.bench
+        working-directory: ${{ env.REPOSITORY }}
+        env:
+          ARGS: ${{ inputs.build-args }}
+          VK_DRIVER_FILES: /usr/share/vulkan/icd.d/lvp_icd.json
+        # Lavapipe on a shared runner is slow and noisy: the report is for watching trends, and a failed verdict is
+        # kept in the artifact rather than failing the build.
+        run: |
+          zig build bench -Doptimize=ReleaseFast $ARGS -- --report "$GITHUB_WORKSPACE/metrics.json" ||
+            echo "::warning::the benchmark verdict failed, see metrics.json"
+
+      - name: Keep the benchmark report
+        if: inputs.bench
+        uses: actions/upload-artifact@v4
+        with:
+          name: metrics-${{ inputs.repository || github.event.repository.name }}
+          path: metrics.json
+          if-no-files-found: error

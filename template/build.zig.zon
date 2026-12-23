@@ -1,0 +1,12 @@
+.{
+    // Yours: Zig prints the fingerprint that goes with a new name.
+    .name = .app,
+    .version = "0.1.0",
+    .fingerprint = 0xc96e70cf37ea3a7d,
+    .minimum_zig_version = "0.17.1",
+    .dependencies = .{
+        // Where the framework is, from this folder.
+        .aura3d = .{ .path = ".." },
+    },
+    .paths = .{ "build.zig", "build.zig.zon", "src" },
+}

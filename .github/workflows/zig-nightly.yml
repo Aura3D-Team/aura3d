@@ -1,0 +1,64 @@
+name: Zig nightly
+
+# Every Zig repository against the latest main of the others, so a change in one that breaks another shows up the next
+# morning instead of at its next push.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+jobs:
+  zlinter:
+    uses: ./.github/workflows/zig.yml
+    with:
+      repository: zlinter
+      ref: main
+      targets: x86_64-windows-gnu
+    secrets: inherit
+
+  zvkpu:
+    uses: ./.github/workflows/zig.yml
+    with:
+      repository: zvkpu
+      ref: main
+      siblings: zlinter
+      gpu-tests: true
+      bench: true
+    secrets: inherit
+
+  zound:
+    uses: ./.github/workflows/zig.yml
+    with:
+      repository: zound
+      ref: main
+      siblings: zlinter
+      targets: x86_64-windows-gnu
+    secrets: inherit
+
+  zui:
+    uses: ./.github/workflows/zig.yml
+    with:
+      repository: zui
+      ref: main
+      siblings: zlinter
+    secrets: inherit
+
+  zender:
+    uses: ./.github/workflows/zig.yml
+    with:
+      repository: zender
+      ref: main
+      siblings: zlinter zvkpu
+      build-args: -Dnaga=/usr/local/bin/naga
+      gpu-tests: true
+    secrets: inherit
+
+  aura3d:
+    uses: ./.github/workflows/zig.yml
+    with:
+      repository: aura3d
+      ref: main
+      siblings: zlinter zvkpu zender zui zound
+      build-args: -Dnaga=/usr/local/bin/naga
+    secrets: inherit
