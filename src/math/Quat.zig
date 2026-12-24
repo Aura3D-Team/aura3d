@@ -94,19 +94,15 @@ pub fn toMat3(self: Quat) Mat3 {
     );
 }
 
-/// Along the shorter arc from `a` (at `t == 0`) to `b` (at `t == 1`), at constant angular speed. Nearly equal
-/// rotations are blended linearly, where the sine below would lose its precision.
+/// Along the shorter arc from `a` (at `t == 0`) to `b` (at `t == 1`), at a nearly constant angular speed. `nlerp` with
+/// `t` corrected by a fitted polynomial instead of sines, never more than 0.05 degrees off:
+/// <https://zeux.io/2015/07/23/approximating-slerp/>
 pub fn slerp(a: Quat, b: Quat, t: f32) Quat {
-    var cos_angle = a.dot(b);
-    // q and -q are the same rotation: take the one closer to `a`.
-    const end: Vec4 = if (cos_angle < 0) -b.v else b.v;
-    cos_angle = @abs(cos_angle);
-    if (cos_angle > 0.9995) return nlerp(a, .{ .v = end }, t);
-    const angle = std.math.acos(cos_angle);
-    const sin_angle = @sin(angle);
-    const wa = @sin((1 - t) * angle) / sin_angle;
-    const wb = @sin(t * angle) / sin_angle;
-    return .{ .v = vector.scale(a.v, wa) + vector.scale(end, wb) };
+    const d = @abs(a.dot(b));
+    const from_middle = t - 0.5;
+    const curve = 1.0904 + d * (-3.2452 + d * (3.55645 - d * 1.43519));
+    const base = 0.848013 + d * (-1.06021 + d * 0.215638);
+    return nlerp(a, b, t + t * from_middle * (t - 1) * (curve * from_middle * from_middle + base));
 }
 
 /// Linear blend, then normalized: cheaper than `slerp`, and close for small steps.

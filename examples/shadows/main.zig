@@ -54,8 +54,6 @@ const Shadow = extern struct {
     padding: f32 = 0,
 };
 
-const Item = struct { shape: common.Lit.Shape, material: u8, model: Mat4 };
-
 const Shadows = struct {
     lit: common.Lit,
     cascade_layout: Handle(.bind_group_layout),
@@ -66,7 +64,8 @@ const Shadows = struct {
     shadow_sampler: Handle(.sampler),
     /// The ground first, then the stones.
     palette: [5]common.Material,
-    items: std.MultiArrayList(Item) = .empty,
+    /// They do not move, so they are added once.
+    batch: common.Batch,
     camera: aura3d.Camera,
     fly: host.FlyCamera,
     show_cascades: bool = false,
@@ -119,6 +118,7 @@ const Shadows = struct {
             .shadow_map = shadow_map,
             .shadow_sampler = shadow_sampler,
             .palette = undefined,
+            .batch = .init(allocator),
             .camera = camera,
             .fly = .init(&camera),
         };
@@ -130,14 +130,14 @@ const Shadows = struct {
                 .metallic = if (i == 3) 0.8 else 0,
             }, .{});
         }
-        try self.buildScene(allocator);
+        try self.buildScene();
         std.log.scoped(.shadows).info("C tints the cascades, P pauses the sun", .{});
         return self;
     }
 
     pub fn deinit(self: *Shadows, context: *host.Context) void {
         const gpu = context.gpu;
-        self.items.deinit(context.allocator);
+        self.batch.deinit();
         for (&self.palette) |*material| material.deinit(gpu);
         gpu.destroy(self.shadow_map) catch {};
         if (self.cascade_group) |group| gpu.destroy(group) catch {};
@@ -181,8 +181,8 @@ const Shadows = struct {
             }, .label = "cascade" });
         }
 
-        // Each item's matrices go up once, for every pass to read.
-        const placed = try self.lit.place(gpu, self.items.items(.model));
+        // The matrices go up once, for every pass to read. So of every object: what the camera misses may cast a shadow.
+        try self.batch.place(gpu, &self.lit, null);
 
         for (0..cascade_count) |i| {
             var pass = try encoder.renderPass(.{
@@ -193,12 +193,10 @@ const Shadows = struct {
             try pass.setPipeline(self.depth_pipeline);
             try pass.setBindGroup(1, self.cascade_group.?, &.{cascade_offsets[i]});
             try pass.setBindGroup(2, self.lit.instance_group.?, &.{});
-            for (self.items.items(.shape), placed.first..) |shape, instance| {
-                // The ground casts onto nothing.
-                if (shape == .plane) continue;
-                const buffers = self.lit.shapes.getPtrConst(shape);
-                try pass.setBindGroup(0, buffers.group, &.{});
-                try buffers.draw(&pass, .{ .first = @intCast(instance) });
+            // The ground, which was added first, casts onto nothing.
+            for (self.batch.groups.values()[1..]) |*group| {
+                try pass.setBindGroup(0, group.buffers.group, &.{});
+                try group.buffers.draw(&pass, group.instances);
             }
         }
 
@@ -215,14 +213,12 @@ const Shadows = struct {
             .{ .texture = self.shadow_map },
             .{ .sampler = self.shadow_sampler },
         }, &.{shadow_uniform.offset});
-        for (self.items.items(.shape), self.items.items(.material), placed.first..) |shape, material, instance| {
-            try self.lit.draw(&pass, self.lit.shapes.getPtrConst(shape), &self.palette[material], .{ .first = @intCast(instance) });
-        }
+        try self.batch.draw(&pass, &self.lit);
     }
 
     /// A floor of 200 m, and pillars and spheres scattered over it, nearer ones smaller.
-    fn buildScene(self: *Shadows, allocator: std.mem.Allocator) !void {
-        try self.items.append(allocator, .{ .shape = .plane, .material = 0, .model = .scaling(.{ 200, 1, 200 }) });
+    fn buildScene(self: *Shadows) !void {
+        try self.batch.add(self.lit.shapes.getPtrConst(.plane), &self.palette[0], .scaling(.{ 200, 1, 200 }));
         var random: std.Random.DefaultPrng = .init(17);
         const rng = random.random();
         for (0..160) |i| {
@@ -234,18 +230,18 @@ const Shadows = struct {
             const material: u8 = @intCast(1 + i % 4);
             if (i % 3 == 0) {
                 const radius = 0.5 + rng.float(f32) * 1.0;
-                try self.items.append(allocator, .{ .shape = .sphere, .material = material, .model = .trs(.{ x, radius, z }, .identity, @splat(radius * 2)) });
+                try self.batch.add(self.lit.shapes.getPtrConst(.sphere), &self.palette[material], .trs(.{ x, radius, z }, .identity, @splat(radius * 2)));
             } else {
                 const width = 0.6 + rng.float(f32) * 1.2;
                 const height = 1 + rng.float(f32) * 6;
                 const spin: math.Quat = .fromAxisAngle(.{ 0, 1, 0 }, rng.float(f32) * std.math.pi);
-                try self.items.append(allocator, .{ .shape = .cube, .material = material, .model = .trs(.{ x, height / 2, z }, spin, .{ width, height, width }) });
+                try self.batch.add(self.lit.shapes.getPtrConst(.cube), &self.palette[material], .trs(.{ x, height / 2, z }, spin, .{ width, height, width }));
             }
         }
         // An arch near the start, whose shadow falls on itself and the ground.
-        try self.items.append(allocator, .{ .shape = .cube, .material = 3, .model = .trs(.{ -2, 2, 0 }, .identity, .{ 0.6, 4, 0.6 }) });
-        try self.items.append(allocator, .{ .shape = .cube, .material = 3, .model = .trs(.{ 2, 2, 0 }, .identity, .{ 0.6, 4, 0.6 }) });
-        try self.items.append(allocator, .{ .shape = .cube, .material = 3, .model = .trs(.{ 0, 4.3, 0 }, .identity, .{ 4.6, 0.6, 0.6 }) });
+        try self.batch.add(self.lit.shapes.getPtrConst(.cube), &self.palette[3], .trs(.{ -2, 2, 0 }, .identity, .{ 0.6, 4, 0.6 }));
+        try self.batch.add(self.lit.shapes.getPtrConst(.cube), &self.palette[3], .trs(.{ 2, 2, 0 }, .identity, .{ 0.6, 4, 0.6 }));
+        try self.batch.add(self.lit.shapes.getPtrConst(.cube), &self.palette[3], .trs(.{ 0, 4.3, 0 }, .identity, .{ 4.6, 0.6, 0.6 }));
     }
 };
 

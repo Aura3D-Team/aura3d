@@ -7,9 +7,11 @@ on:
 
 jobs:
   zig:
-    # The standard, unit tests, every example, and the libraries compiled for Windows and Android.
+    # The standard, unit tests, every example, the GPU tests on lavapipe, the libraries compiled for Windows and
+    # Android, and the examples as pages.
     uses: ./.github/workflows/zig.yml
     with:
-      siblings: zlinter zvkpu zender zui zound
       build-args: -Dnaga=/usr/local/bin/naga
+      gpu-tests: true
+      targets: x86_64-windows-gnu aarch64-linux-android wasm32-emscripten
     secrets: inherit

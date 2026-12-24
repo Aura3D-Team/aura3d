@@ -8,7 +8,7 @@
 //! try lit.draw(&pass, lit.shapes.getPtrConst(.cube), &material, crates);
 //! ```
 //!
-//! Objects of one mesh and material are cheapest together, in one `place` and one `draw`.
+//! Objects of one mesh and material are cheapest together, in one `place` and one `draw`: `Batch` sorts them so.
 
 const Lit = @This();
 
@@ -40,16 +40,8 @@ depth: WindowTarget = .{},
 pub const Shape = enum { cube, sphere, plane };
 
 const Frame = extern struct { view_projection: [16]f32, camera_position: [4]f32 };
-/// Mirrors `Instance` in `lit.wgsl`.
-const Instance = extern struct {
-    model: [16]f32,
-    normal: [16]f32,
-
-    comptime {
-        // Allocations start at a multiple of it, so `Mesh.Instances.first` finds them in the one binding.
-        std.debug.assert(zender.Capabilities.alignment % @sizeOf(Instance) == 0);
-    }
-};
+/// Room for the matrices of this frame's objects: the first is the instance `first`.
+pub const Room = struct { models: []Mat4, first: u32 };
 
 /// Group 2 has the camera and the lights at 0 and 1. The shader's own bindings there follow: `extras`.
 const max_extras = 6;
@@ -141,13 +133,18 @@ pub fn begin(
 
 /// Sends the matrices of objects for this frame.
 pub fn place(self: *Lit, gpu: *Gpu, models: []const Mat4) !aura3d.Mesh.Instances {
-    const instances = try gpu.alloc(Instance, models.len);
-    for (instances.items, models) |*instance, model| instance.* = .{
-        .model = model.toArray(),
-        .normal = Mat4.fromMat3(model.normalMatrix()).toArray(),
-    };
-    _ = try self.instancesIn(gpu, instances.buffer);
-    return .{ .first = instances.offset / @sizeOf(Instance), .count = @intCast(models.len) };
+    const room = try self.reserve(gpu, models.len);
+    @memcpy(room.models, models);
+    return .{ .first = room.first, .count = @intCast(models.len) };
+}
+
+/// `place` for matrices the caller writes. Reading them back is slow.
+pub fn reserve(self: *Lit, gpu: *Gpu, count: usize) !Room {
+    // Allocations start at a multiple of a matrix, so the one binding finds them by index.
+    comptime std.debug.assert(zender.Capabilities.alignment % @sizeOf(Mat4) == 0);
+    const slice = try gpu.alloc(Mat4, count);
+    _ = try self.instancesIn(gpu, slice.buffer);
+    return .{ .models = slice.items, .first = slice.offset / @sizeOf(Mat4) };
 }
 
 /// The group with every placed object. `uploads` is the upload buffer.

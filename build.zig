@@ -1,12 +1,14 @@
-//! Steps: `zig build` (every example), `run-<example>`, `test`, `test-leaks`, `fuzz`, `bench`, `docs`, `lint`.
-//! Modules for others: `aura3d`, and the `zender` it was built with. For their `build.zig`: `addShaders`.
+//! Steps: `zig build` (every example), `run-<example>`, `test`, `test-leaks`, `test-gpu`, `fuzz`, `bench`, `docs`, `lint`.
+//! Modules for others: `aura3d`, and the `zender` it was built with. For their `build.zig`: `addShaders`, `addPage`.
 
 const std = @import("std");
+const Emscripten = @import("zvkpu").Emscripten;
 
 /// The GPU layer the app host runs on.
 pub const Gpu = enum { vulkan, wgpu };
 
-/// Where windows come from. `sdl3` links the SDL3 installed on this machine (pkg-config `sdl3`).
+/// Where windows come from. `sdl3` links the SDL3 installed on this machine (pkg-config `sdl3`), or for the web the one
+/// Emscripten brings.
 pub const Window = enum { none, sdl3 };
 
 /// One `zig build run-<name>` each, from `examples/<name>/main.zig`, with its WGSL files as the module `shaders`.
@@ -41,12 +43,13 @@ const Example = struct {
 pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
-    const gpu = b.option(Gpu, "gpu", "The GPU layer of the app host (default: vulkan)") orelse .vulkan;
+    const is_web = target.result.os.tag == .emscripten;
+    const gpu = b.option(Gpu, "gpu", "The GPU layer of the app host (default: vulkan, and wgpu for the web)") orelse if (is_web) Gpu.wgpu else .vulkan;
     const window = b.option(
         Window,
         "window",
-        "Where windows come from (default: sdl3 for this machine, none when cross-compiling)",
-    ) orelse if (target.query.isNative()) Window.sdl3 else .none;
+        "Where windows come from (default: sdl3 for this machine and the web, none when cross-compiling)",
+    ) orelse if (is_web or target.query.isNative()) Window.sdl3 else .none;
     const naga = b.option([]const u8, "naga", "Path of naga-cli, instead of a build by cargo (see zender)");
     const ndk = b.option(
         []const u8,
@@ -54,14 +57,21 @@ pub fn build(b: *std.Build) !void {
         "The Android NDK, needed for Android targets (default: $ANDROID_NDK_HOME)",
     ) orelse b.graph.environ_map.get("ANDROID_NDK_HOME");
 
+    const zvkpu = if (ndk) |path|
+        b.dependency("zvkpu", .{ .target = target, .optimize = optimize, .android_ndk = path })
+    else
+        b.dependency("zvkpu", .{ .target = target, .optimize = optimize });
     const framework: Framework = .init(b, .{
         .target = target,
         .optimize = optimize,
         .gpu = gpu,
         .window = window,
-        .zender = b.dependency("zender", .{ .target = target, .optimize = optimize, .naga = naga, .android_ndk = ndk }),
+        .zender = b.dependency("zender", .{ .target = target, .optimize = optimize, .naga = naga }).module("zender"),
+        .zvkpu = zvkpu.module("zvkpu"),
         .libc = try @import("zvkpu").androidLibc(b, target, ndk),
+        .emscripten = if (is_web) try .find(b) else null,
     });
+    if (is_web) b.addNamedLazyPath("web_js", zvkpu.namedLazyPath("web_js"));
     // Not for apps: they need neither these nor zui and zound, which only these use.
     if (b.isRoot()) {
         addExamples(framework);
@@ -94,6 +104,42 @@ pub fn addShaders(b: *std.Build, aura3d: *std.Build.Dependency, files: []const [
     return @import("zender").addShaders(b, aura3d.module("zender"), .{ .files = files, .include = &.{aura3d.path("src/shaders")} });
 }
 
+/// For `wasm32-emscripten`: `zig-out/web/<name>.html` and what it loads, out of an app whose main file is that of `root`.
+/// The result serves the page and opens it in a browser: make it the build's `run`. Its arguments are those of `emrun`,
+/// such as `--no_browser`. `aura3d` is the app's dependency.
+pub fn addPage(b: *std.Build, aura3d: *std.Build.Dependency, name: []const u8, root: *std.Build.Module) *std.Build.Step.Run {
+    return linkPage(b, aura3d.builder, name, root);
+}
+
+/// `aura3d` is the build of this package: `b` itself for the examples.
+fn linkPage(b: *std.Build, aura3d: *std.Build, name: []const u8, root: *std.Build.Module) *std.Build.Step.Run {
+    const emscripten = Emscripten.find(b) catch @panic("the build of aura3d found it");
+    const link = emscripten.run(b, "em++", b.fmt("link {s}.html", .{name}));
+    // Zig has no libc for it. Their C files need the headers, also those of zui and zound.
+    for (root.getGraph().modules) |module| module.addSystemIncludePath(emscripten.libcInclude(b));
+    const app = b.addLibrary(.{ .name = name, .root_module = root });
+    // What Zig's checks for C call, in debug builds: Emscripten links its own only when it compiled the C.
+    app.bundle_ubsan_rt = true;
+    app.bundle_compiler_rt = true;
+    link.addFileArg(app.getEmittedBin());
+    link.addArgs(&.{ "--use-port=emdawnwebgpu", "--use-port=sdl3" });
+    link.addPrefixedFileArg("--js-library=", aura3d.named_lazy_paths.get("web_js").?);
+    link.addPrefixedFileArg("--shell-file=", aura3d.path("src/host/page.html"));
+    link.addArgs(&.{ "-sALLOW_MEMORY_GROWTH", "-sEXIT_RUNTIME", "-sSTACK_SIZE=1MB", switch (root.optimize orelse .debug) {
+        .debug => "-O0",
+        .safe, .fast => "-O3",
+        .small => "-Oz",
+    }, "-o" });
+    const page = link.addOutputFileArg(b.fmt("{s}.html", .{name}));
+    const install = b.addInstallDirectory(.{ .source_dir = page.dirname(), .install_dir = .prefix, .install_subdir = "web" });
+    b.getInstallStep().dependOn(&install.step);
+
+    const serve = emscripten.run(b, "emrun", b.fmt("serve {s}.html", .{name}));
+    serve.addPassthruArgs();
+    serve.addFileArg(page);
+    return serve;
+}
+
 /// The library and all that comes with it, for this build's options.
 const Framework = struct {
     b: *std.Build,
@@ -106,17 +152,24 @@ const Framework = struct {
         optimize: std.builtin.Optimize,
         gpu: Gpu,
         window: Window,
-        zender: *std.Build.Dependency,
+        zender: *std.Build.Module,
+        /// What the backends are made of.
+        zvkpu: *std.Build.Module,
         libc: ?std.Build.LazyPath,
+        /// Only for the web.
+        emscripten: ?Emscripten,
     };
 
     fn init(b: *std.Build, options: Options) Framework {
-        const zender = options.zender.module("zender");
+        const zender = options.zender;
         const aura3d = b.addModule("aura3d", .{
             .root_source_file = b.path("src/root.zig"),
             .target = options.target,
             .optimize = options.optimize,
-            .imports = &.{.{ .name = "zender", .module = zender }},
+            .imports = &.{
+                .{ .name = "zender", .module = zender },
+                .{ .name = "zvkpu", .module = options.zvkpu },
+            },
             // stb_image allocates with malloc.
             .link_libc = true,
         });
@@ -145,8 +198,9 @@ const Framework = struct {
             .target = self.options.target,
             .optimize = self.options.optimize,
         });
-        sdl.linkSystemLibrary("sdl3", .{});
         self.aura3d.addImport("sdl", sdl.createModule());
+        if (self.options.emscripten) |emscripten| return emscripten.addPort(sdl, "sdl3", "sysroot/include");
+        sdl.linkSystemLibrary("sdl3", .{});
         self.aura3d.linkSystemLibrary("sdl3", .{});
     }
 
@@ -170,6 +224,24 @@ const Framework = struct {
 fn addTools(framework: Framework) void {
     const b = framework.b;
     const target = framework.options.target;
+    const gpu_tests = framework.finish(b.addTest(.{ .root_module = b.createModule(.{
+        .root_source_file = b.path("tests/gpu.zig"),
+        .target = target,
+        .optimize = framework.options.optimize,
+        .imports = &.{
+            .{ .name = "aura3d", .module = framework.aura3d },
+            .{ .name = "zender", .module = framework.zender },
+            .{ .name = "shaders", .module = framework.shaders(&.{
+                "tests/shaders/doubles.wgsl",
+                "tests/shaders/rects.wgsl",
+                "tests/shaders/table.wgsl",
+                "tests/shaders/mesh.wgsl",
+                "tests/shaders/rays.wgsl",
+            }) },
+        },
+    }) }));
+    b.step("test-gpu", "Draw and compute on every backend, and check what comes out").dependOn(&b.addRunArtifact(gpu_tests).step);
+
     const zui = b.lazyDependency("zui", .{ .target = target, .optimize = .ReleaseFast }) orelse return;
     const Tool = struct { step: []const u8, about: []const u8, file: []const u8, optimize: std.builtin.Optimize };
     for ([_]Tool{
@@ -221,7 +293,7 @@ fn addExamples(framework: Framework) void {
             .imports = &.{
                 .{ .name = "aura3d", .module = framework.aura3d },
                 .{ .name = "zender", .module = framework.zender },
-                .{ .name = "zvkpu", .module = framework.zender.import_table.get("zvkpu").? },
+                .{ .name = "zvkpu", .module = framework.options.zvkpu },
                 .{ .name = "shaders", .module = framework.shaders(example.shaders) },
                 .{ .name = "common", .module = common },
             },
@@ -231,14 +303,19 @@ fn addExamples(framework: Framework) void {
         if (example.has_sound) {
             const zound = b.lazyDependency("zound", .{ .target = target, .optimize = optimize, .device = .sdl3 }) orelse return;
             for ([_][]const u8{ "zound", "zound_sdl3" }) |name| root.addImport(name, zound.module(name));
+            // The translation of SDL3 with Emscripten's headers, which zound does not know.
+            if (framework.options.emscripten != null) zound.module("zound_sdl3").addImport("sdl", framework.aura3d.import_table.get("sdl").?);
             for ([_][]const u8{ "blip.wav", "orb_hum.wav", "music.ogg" }) |sound|
                 root.addAnonymousImport(sound, .{ .root_source_file = zound.path(b.fmt("examples/{s}", .{sound})) });
         }
 
-        const exe = framework.executable(example.name, root);
-        b.installArtifact(exe);
-        const run = b.addRunArtifact(exe);
-        run.addPassthruArgs();
+        const run = if (framework.options.emscripten != null) linkPage(b, b, example.name, root) else native: {
+            const exe = framework.executable(example.name, root);
+            b.installArtifact(exe);
+            const run = b.addRunArtifact(exe);
+            run.addPassthruArgs();
+            break :native run;
+        };
         b.step(b.fmt("run-{s}", .{example.name}), b.fmt("Run examples/{s}", .{example.name})).dependOn(&run.step);
     }
 }

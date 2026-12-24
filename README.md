@@ -1,6 +1,6 @@
 # Aura3D
 
-A framework for 3D apps and games in Zig, on Vulkan and WebGPU. It has what every such app needs, and leaves the look to you: materials, lights, shadows and post-processing are examples to copy and change, not a renderer to fight.
+A framework for 3D apps and games in Zig, on Vulkan and WebGPU, on the desktop and in the browser. It has what every such app needs, and leaves the look to you: materials, lights, shadows and post-processing are examples to copy and change, not a renderer to fight.
 
 ![Four examples: materials, shadows, bloom, and an interface](docs/examples.png)
 
@@ -16,13 +16,14 @@ Each is a package of its own, and useful without the others.
 | | |
 |---|---|
 | **aura3d** | the framework and its examples |
-| [zender](https://github.com/Aura3D-Team/zender) | one interface to draw and compute, over Vulkan and WebGPU |
-| [zvkpu](https://github.com/Aura3D-Team/zvkpu) | the thin layer over each of the two |
+| [zender](https://github.com/Aura3D-Team/zender) | one interface to draw and compute, over any GPU layer |
+| [zvkpu](https://github.com/Aura3D-Team/zvkpu) | a thin layer over Vulkan, and one over WebGPU |
 | [zui](https://github.com/Aura3D-Team/zui) | widgets, for any window library and renderer |
 | [zound](https://github.com/Aura3D-Team/zound) | sound, also in 3D |
 
 ```
-your app ─> aura3d ─> zender ─> zvkpu ─> Vulkan, WebGPU
+your app ─> aura3d ─> zender
+   │           └────> zvkpu ─> Vulkan, WebGPU
    ├──────> zui
    └──────> zound ─> SDL3
 ```
@@ -47,17 +48,20 @@ zig build run-pbr -- model.glb # any glTF model, animated
 | `sandbox` | everything together |
 | `bench` | frame rates for up to 8000 quads and 5000 lit objects, as a JSON report |
 
+For the browser, add `-Dtarget=wasm32-emscripten`: see [the guide](docs/GUIDE.md#in-a-browser).
+
 In each, F3 shows the frame times in the window's title, F11 covers the display, and Esc quits.
 
 ## Build
 
-Needs Zig 0.17.1, SDL3 (found through pkg-config), and zender, zvkpu, zui, zound and zlinter in folders next to this one; [docs/RELEASING.md](docs/RELEASING.md) says how to take them from GitHub instead. Shaders for Vulkan need naga: see [zender](https://github.com/Aura3D-Team/zender#build).
+Needs Zig 0.17.1, and SDL3 (found through pkg-config). The build downloads the other packages; [docs/RELEASING.md](docs/RELEASING.md) says how to use a local copy of one instead. Shaders for Vulkan need naga: see [zender](https://github.com/Aura3D-Team/zender#build).
 
 | Command | |
 |---|---|
 | `zig build` | builds every example |
 | `zig build test` | unit tests |
 | `zig build test-leaks` | the tests again, with each allocation failing in turn: nothing may leak or crash |
+| `zig build test-gpu` | draws and computes on Vulkan and WebGPU, with each feature, and checks what comes out |
 | `zig build fuzz -- 30 <files>` | loads damaged copies of models, images and sounds for 30 seconds: nothing may crash or leak |
 | `zig build bench` | times the work on the CPU: math, loading, jobs, an interface, sound |
 | `zig build docs` | API documentation, in `zig-out/docs` |
@@ -66,6 +70,7 @@ Needs Zig 0.17.1, SDL3 (found through pkg-config), and zender, zvkpu, zui, zound
 | `-Dwindow=sdl3` or `-Dwindow=none` | without a window only the libraries build. The default when cross-compiling |
 | `-Dnaga=<path>` | a naga-cli of your own, instead of a build by `cargo` |
 | `-Dtarget=...`, `-Dandroid_ndk=<path>` | cross-compiles for Windows and Android. Windows open on Linux only so far |
+| `-Dtarget=wasm32-emscripten` | makes pages in `zig-out/web`. Needs the Emscripten SDK, and `$EMSDK` set |
 | `AURA3D_FRAMES=<n>` | an example ends after n frames |
 
 ## More

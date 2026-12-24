@@ -6,7 +6,7 @@ const zender = @import("zender");
 const aura3d = @import("aura3d");
 
 pub fn main(init: std.process.Init) !void {
-    inline for (zender.backend.available) |Backend| {
+    inline for (aura3d.backend.available) |Backend| {
         if (zender.Gpu(Backend).init(init.gpa, init.io, .{})) |gpu_value| {
             var gpu = gpu_value;
             defer gpu.deinit();

@@ -19,8 +19,7 @@ struct Varyings {
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32) -> Varyings {
     let world = draw.model * vec4f(meshPosition(index), 1.0);
-    let normal = draw.model * vec4f(meshNormal(index), 0.0);
-    return Varyings(draw.view_projection * world, normal.xyz);
+    return Varyings(draw.view_projection * world, normalToWorld(draw.model, meshNormal(index)));
 }
 
 @fragment

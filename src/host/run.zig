@@ -13,6 +13,9 @@
 //!
 //! In debug builds an edited shader shows at once: see `ShaderWatcher`.
 //!
+//! On the web the browser asks for each frame, `run` never returns, and Esc is left to the browser, which gives the
+//! mouse back with it.
+//!
 //! `AURA3D_FRAMES=<n>` stops after n frames, for runs nobody watches.
 
 const std = @import("std");
@@ -25,6 +28,7 @@ const ShaderWatcher = @import("ShaderWatcher.zig");
 const AssetLoader = @import("../AssetLoader.zig");
 
 const log = std.log.scoped(.aura3d_host);
+const is_web = Window.is_web;
 
 /// The window, and how frames are shown.
 pub const Options = struct {
@@ -81,68 +85,121 @@ pub fn run(comptime Example: type, init: std.process.Init, options: Options) !vo
     var watcher: ShaderWatcher = .init(init.gpa, init.io);
     defer watcher.deinit();
 
-    const max_frames = framesFromEnvironment(init.environ_map);
-    var stats: Stats = .{};
     const start = now(init.io);
-    var last = start;
-    var is_background = false;
-    while (max_frames == null or context.frame < max_frames.?) {
-        const events = window.poll(&input);
-        if (events.quit or input.wasPressed(.escape)) break;
-        if (input.wasPressed(.f3)) {
-            stats.is_shown = !stats.is_shown;
-            window.setTitle(options.window.title);
-        }
-        if (input.wasPressed(.f11)) window.setFullscreen(!window.isFullscreen());
-        if (events.background) {
-            try gpu.closeWindow();
-            is_background = true;
-        }
-        if (events.foreground and is_background) {
-            try openWindow(&gpu, &window, options.present_mode);
-            is_background = false;
-        }
-        const size = window.pixelSize();
-        gpu.resize(size[0], size[1]);
-        context.size = size;
-
-        const time = now(init.io);
-        context.dt = @min(seconds(time - last), 0.1);
-        context.time = seconds(time - start);
-        last = time;
-        _ = loader.poll();
-        try watcher.poll(&gpu);
-        if (@hasDecl(Example, "update")) try example.update(&context);
-        const updated = now(init.io);
-        if (context.is_quitting) break;
-
-        if (is_background or size[0] == 0 or size[1] == 0) {
-            // Nothing to show: let the system have the time.
-            std.Io.sleep(init.io, .fromMilliseconds(16), .awake) catch {};
-            continue;
-        }
-        var encoder = try gpu.beginFrame();
-        if (try acquireOrReopen(&gpu, &window, options.present_mode)) |target| {
-            try example.render(&context, &encoder, target);
-            const recorded = now(init.io);
-            if (stats.is_shown) stats.add(&gpu, &window, .{ .frame = context.dt, .update = seconds(updated - time), .record = seconds(recorded - updated) });
-        }
-        gpu.endFrame() catch |err| switch (err) {
-            error.SurfaceLost => try reopen(&gpu, &window, options.present_mode),
-            else => return err,
-        };
-        context.frame += 1;
+    var loop: Loop(Example) = .{
+        .example = &example,
+        .context = &context,
+        .window = &window,
+        .input = &input,
+        .watcher = &watcher,
+        .options = options,
+        .max_frames = framesFromEnvironment(init.environ_map),
+        .start = start,
+        .last = start,
+    };
+    if (is_web) {
+        emscripten_set_main_loop_arg(Loop(Example).webStep, &loop, 0, true);
+        unreachable; // it leaves by a JavaScript exception, which keeps this stack and all it holds for the frames
     }
+    while (try loop.step()) {}
+}
+
+extern fn emscripten_set_main_loop_arg(step: *const fn (?*anyopaque) callconv(.c) void, context: ?*anyopaque, fps: c_int, is_endless: bool) void;
+extern fn emscripten_cancel_main_loop() void;
+
+/// What stays from one frame to the next.
+fn Loop(comptime Example: type) type {
+    return struct {
+        const Self = @This();
+
+        example: *Example,
+        context: *Context,
+        window: *Window,
+        input: *Input,
+        watcher: *ShaderWatcher,
+        options: Options,
+        max_frames: ?u64,
+        stats: Stats = .{},
+        start: i96,
+        last: i96,
+        is_background: bool = false,
+
+        /// One frame. False when it was the last.
+        fn step(self: *Self) !bool {
+            const context = self.context;
+            const gpu = context.gpu;
+            const window = self.window;
+            if (self.max_frames) |max| if (context.frame >= max) return false;
+            const events = window.poll(self.input);
+            if (events.quit or (!is_web and self.input.wasPressed(.escape))) return false;
+            if (self.input.wasPressed(.f3)) {
+                self.stats.is_shown = !self.stats.is_shown;
+                window.setTitle(self.options.window.title);
+            }
+            if (self.input.wasPressed(.f11)) window.setFullscreen(!window.isFullscreen());
+            if (events.background) {
+                try gpu.closeWindow();
+                self.is_background = true;
+            }
+            if (events.foreground and self.is_background) {
+                try openWindow(gpu, window, self.options.present_mode);
+                self.is_background = false;
+            }
+            const size = window.pixelSize();
+            gpu.resize(size[0], size[1]);
+            context.size = size;
+
+            const time = now(context.io);
+            context.dt = @min(seconds(time - self.last), 0.1);
+            context.time = seconds(time - self.start);
+            self.last = time;
+            _ = context.loader.poll();
+            try self.watcher.poll(gpu);
+            if (@hasDecl(Example, "update")) try self.example.update(context);
+            const updated = now(context.io);
+            if (context.is_quitting) return false;
+
+            if (self.is_background or size[0] == 0 or size[1] == 0) {
+                // Nothing to show: let the system have the time.
+                if (!is_web) std.Io.sleep(context.io, .fromMilliseconds(16), .awake) catch {};
+                return true;
+            }
+            var encoder = try gpu.beginFrame();
+            if (try acquireOrReopen(gpu, window, self.options.present_mode)) |target| {
+                try self.example.render(context, &encoder, target);
+                const recorded = now(context.io);
+                if (self.stats.is_shown) self.stats.add(gpu, window, .{ .frame = context.dt, .update = seconds(updated - time), .record = seconds(recorded - updated) });
+            }
+            gpu.endFrame() catch |err| {
+                if (!isSurfaceLost(err)) return err;
+                try reopen(gpu, window, self.options.present_mode);
+            };
+            context.frame += 1;
+            return true;
+        }
+
+        fn webStep(context: ?*anyopaque) callconv(.c) void {
+            const self: *Self = @ptrCast(@alignCast(context));
+            const goes_on = self.step() catch |err| stop: {
+                log.err("stopped: {t}", .{err});
+                break :stop false;
+            };
+            if (!goes_on) emscripten_cancel_main_loop();
+        }
+    };
 }
 
 fn acquireOrReopen(gpu: *Gpu, window: *Window, mode: zender.surface.PresentMode) !?zender.Handle(.texture) {
-    return gpu.acquire() catch |err| switch (err) {
-        error.SurfaceLost => {
-            try reopen(gpu, window, mode);
-            return null;
-        },
-        else => return err,
+    return gpu.acquire() catch |err| {
+        if (!isSurfaceLost(err)) return err;
+        try reopen(gpu, window, mode);
+        return null;
     };
+}
+
+/// Not every backend can lose it, and a `switch` takes only errors that are possible.
+fn isSurfaceLost(err: anyerror) bool {
+    return err == error.SurfaceLost;
 }
 
 fn reopen(gpu: *Gpu, window: *Window, mode: zender.surface.PresentMode) !void {

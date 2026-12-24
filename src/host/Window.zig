@@ -1,16 +1,20 @@
 //! A window through SDL3, and the events that reach it. Gives zender the native handles it draws into, and keeps
 //! `Input` up to date.
 //!
-//! Desktop Linux (X11 and Wayland) and Windows; Android and macOS take the same calls once SDL is built for them.
+//! Desktop Linux (X11 and Wayland), Windows and the web, where the window is the page; Android and macOS take the same
+//! calls once SDL is built for them.
 
 const Window = @This();
 
 const std = @import("std");
+const builtin = @import("builtin");
 const zender = @import("zender");
 const Input = @import("Input.zig");
 const sdl = @import("sdl");
 
 const log = std.log.scoped(.aura3d_window);
+/// The window is a page, and the browser runs the frames.
+pub const is_web = builtin.os.tag == .emscripten;
 
 handle: *sdl.SDL_Window,
 /// Sees every event before `Input` does: an interface.
@@ -53,6 +57,7 @@ pub fn init(options: Options) Error!Window {
     }
     errdefer sdl.SDL_QuitSubSystem(sdl.SDL_INIT_VIDEO);
     var flags: sdl.SDL_WindowFlags = sdl.SDL_WINDOW_HIGH_PIXEL_DENSITY;
+    if (is_web) flags |= sdl.SDL_WINDOW_FILL_DOCUMENT;
     if (options.resizable) flags |= sdl.SDL_WINDOW_RESIZABLE;
     if (!options.is_decorated) flags |= sdl.SDL_WINDOW_BORDERLESS;
     if (options.is_fullscreen) flags |= sdl.SDL_WINDOW_FULLSCREEN;
@@ -72,6 +77,7 @@ pub fn deinit(self: *Window) void {
 /// The handles zender draws into, for the window system SDL chose.
 pub fn native(self: *const Window) Error!zender.surface.NativeWindow {
     const properties = sdl.SDL_GetWindowProperties(self.handle);
+    if (is_web) return .{ .canvas = std.mem.span(sdl.SDL_GetStringProperty(properties, sdl.SDL_PROP_WINDOW_EMSCRIPTEN_CANVAS_ID_STRING, "#canvas")) };
     const driver = std.mem.span(sdl.SDL_GetCurrentVideoDriver() orelse return error.UnknownWindowSystem);
     if (std.mem.eql(u8, driver, "wayland")) return .{ .wayland = .{
         .display = pointer(properties, sdl.SDL_PROP_WINDOW_WAYLAND_DISPLAY_POINTER) orelse return error.UnknownWindowSystem,

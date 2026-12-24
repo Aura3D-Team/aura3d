@@ -4,6 +4,7 @@
 const pbr = @import("pbr.zig");
 
 pub const Lit = @import("Lit.zig");
+pub const Batch = @import("Batch.zig");
 pub const GltfScene = @import("GltfScene.zig");
 pub const WindowTarget = @import("WindowTarget.zig");
 pub const Interface = @import("Interface.zig");

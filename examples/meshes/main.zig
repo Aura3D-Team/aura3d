@@ -23,7 +23,6 @@ const samples = 4;
 const Draw = extern struct {
     view_projection: [16]f32,
     model: [16]f32,
-    normal: [16]f32,
     color: [4]f32,
 };
 
@@ -125,7 +124,6 @@ const Meshes = struct {
             const draw = try gpu.upload(Draw{
                 .view_projection = view_projection,
                 .model = object.model.toArray(),
-                .normal = math.Mat4.fromMat3(object.model.normalMatrix()).toArray(),
                 .color = object.color,
             });
             if (self.draw_group == null) self.draw_group = try gpu.createBindGroup(.{

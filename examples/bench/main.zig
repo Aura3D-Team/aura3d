@@ -49,6 +49,7 @@ const Round = struct { frame_ms: zvkpu.stats.Summary, seconds: f64, record_ms: f
 
 const Bench = struct {
     lit: common.Lit,
+    batch: common.Batch,
     lit_pipeline: zender.Handle(.graphics_pipeline),
     materials: [2]common.Material,
     camera: aura3d.Camera,
@@ -89,6 +90,7 @@ const Bench = struct {
         }
         return .{
             .lit = lit,
+            .batch = .init(context.allocator),
             .lit_pipeline = try lit.createPipeline(gpu, shaders.pbr, gpu.surfaceFormat(), .static),
             .materials = .{
                 try lit.materials.create(gpu, .{ .base_color = .{ 0.9, 0.4, 0.2, 1 }, .roughness = 0.5 }, .{}),
@@ -108,6 +110,7 @@ const Bench = struct {
         self.quads.deinit(gpu);
         for (&self.materials) |*material| material.deinit(gpu);
         gpu.destroy(self.lit_pipeline) catch {};
+        self.batch.deinit();
         self.lit.deinit(gpu);
         context.allocator.free(self.models);
         context.allocator.free(self.samples);
@@ -168,10 +171,13 @@ const Bench = struct {
         const lighting: common.Lighting = .init(&.{ .directional(.{ -0.4, -1, -0.5 }, .{ 1, 1, 1 }, 2), .ambient(.{ 1, 1, 1 }, 0.15) });
         try pass.setPipeline(self.lit_pipeline);
         try self.lit.begin(gpu, pass, &self.camera, &lighting, &.{}, &.{});
-        const objects = try self.lit.place(gpu, self.models[0..scene.count]);
         const shapes: [2]*const aura3d.Mesh.Buffers = .{ self.lit.shapes.getPtrConst(.cube), self.lit.shapes.getPtrConst(.plane) };
-        if (scene.kind == .objects) return self.lit.draw(pass, shapes[0], &self.materials[0], objects);
-        for (0..scene.count) |i| try self.lit.draw(pass, shapes[i % 2], &self.materials[i % 2], .{ .first = objects.first + @as(u32, @intCast(i)) });
+        const models = self.models[0..scene.count];
+        if (scene.kind == .objects) return self.lit.draw(pass, shapes[0], &self.materials[0], try self.lit.place(gpu, models));
+        self.batch.clear();
+        for (models, 0..) |model, i| try self.batch.add(shapes[i % 2], &self.materials[i % 2], model);
+        try self.batch.place(gpu, &self.lit, self.camera.frustum());
+        try self.batch.draw(pass, &self.lit);
     }
 
     fn isWanted(self: *const Bench, scene: usize) bool {

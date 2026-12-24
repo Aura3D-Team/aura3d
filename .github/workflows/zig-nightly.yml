@@ -17,6 +17,16 @@ jobs:
       targets: x86_64-windows-gnu
     secrets: inherit
 
+  # The parser of the Zig that builds it is what reads the code, so it has to be ready before the others move on.
+  zlinter-next-zig:
+    uses: ./.github/workflows/zig.yml
+    with:
+      repository: zlinter
+      ref: main
+      zig: master
+      targets: x86_64-windows-gnu
+    secrets: inherit
+
   zvkpu:
     uses: ./.github/workflows/zig.yml
     with:
@@ -33,7 +43,7 @@ jobs:
       repository: zound
       ref: main
       siblings: zlinter
-      targets: x86_64-windows-gnu
+      targets: x86_64-windows-gnu wasm32-wasi
     secrets: inherit
 
   zui:
@@ -42,6 +52,7 @@ jobs:
       repository: zui
       ref: main
       siblings: zlinter
+      targets: x86_64-windows-gnu aarch64-linux-android wasm32-wasi
     secrets: inherit
 
   zender:
@@ -49,9 +60,9 @@ jobs:
     with:
       repository: zender
       ref: main
-      siblings: zlinter zvkpu
+      siblings: zlinter
       build-args: -Dnaga=/usr/local/bin/naga
-      gpu-tests: true
+      targets: x86_64-windows-gnu aarch64-linux-android wasm32-wasi
     secrets: inherit
 
   aura3d:
@@ -61,4 +72,6 @@ jobs:
       ref: main
       siblings: zlinter zvkpu zender zui zound
       build-args: -Dnaga=/usr/local/bin/naga
+      gpu-tests: true
+      targets: x86_64-windows-gnu aarch64-linux-android wasm32-emscripten
     secrets: inherit

@@ -52,6 +52,7 @@ const start_position: math.Vec3 = .{ 0, 2.2, 6 };
 
 const Sandbox = struct {
     lit: common.Lit,
+    batch: common.Batch,
     pipeline: Handle(.graphics_pipeline),
     crate: Handle(.texture),
     /// Floor, crate, orb, and the orb that glows.
@@ -78,6 +79,7 @@ const Sandbox = struct {
         const allocator = context.allocator;
         self.allocator = allocator;
         self.lit = try .init(gpu, allocator, &.{});
+        self.batch = .init(allocator);
         self.pipeline = try self.lit.createPipeline(gpu, shaders.pbr, gpu.surfaceFormat(), .static);
         var image = try aura3d.Image.decode(allocator, @embedFile("crate.png"));
         defer image.deinit(allocator);
@@ -109,6 +111,7 @@ const Sandbox = struct {
         for (&self.materials) |*material| material.deinit(gpu);
         gpu.destroy(self.crate) catch {}; // the app ends
         gpu.destroy(self.pipeline) catch {}; // the app ends
+        self.batch.deinit();
         self.lit.deinit(gpu);
     }
 
@@ -143,12 +146,15 @@ const Sandbox = struct {
             defer pass.end();
             try pass.setPipeline(self.pipeline);
             try self.lit.begin(gpu, &pass, &self.camera, &lighting, &.{}, &.{});
-            try self.drawShape(gpu, &pass, .plane, 0, .scaling(.{ 40, 1, 40 }));
-            try self.drawShape(gpu, &pass, .sphere, 3, .trs(orb_position, .identity, @splat(0.6)));
+            self.batch.clear();
+            try self.addShape(.plane, 0, .scaling(.{ 40, 1, 40 }));
+            try self.addShape(.sphere, 3, .trs(orb_position, .identity, @splat(0.6)));
             for (self.objects.items) |object| {
                 const spin: math.Quat = .fromAxisAngle(.{ 0, 1, 0 }, object.turns);
-                try self.drawShape(gpu, &pass, object.shape, object.material, .trs(object.position, spin, @splat(object.size)));
+                try self.addShape(object.shape, object.material, .trs(object.position, spin, @splat(object.size)));
             }
+            try self.batch.place(gpu, &self.lit, self.camera.frustum());
+            try self.batch.draw(&pass, &self.lit);
         }
         // On its own, without the scene's depth.
         var pass = try encoder.renderPass(.{ .colors = &.{.{ .texture = target, .load = .keep }}, .label = "interface" });
@@ -156,8 +162,8 @@ const Sandbox = struct {
         try self.interface.draw(context, &pass);
     }
 
-    fn drawShape(self: *Sandbox, gpu: *host.Gpu, pass: *host.Gpu.RenderPass, shape: common.Lit.Shape, material: usize, model: math.Mat4) !void {
-        try self.lit.draw(pass, self.lit.shapes.getPtrConst(shape), &self.materials[material], try self.lit.place(gpu, &.{model}));
+    fn addShape(self: *Sandbox, shape: common.Lit.Shape, material: usize, model: math.Mat4) !void {
+        try self.batch.add(self.lit.shapes.getPtrConst(shape), &self.materials[material], model);
     }
 
     fn openAudio(self: *Sandbox) !void {

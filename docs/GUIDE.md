@@ -2,10 +2,10 @@
 
 ## Start from the template
 
-Copy [template/](../template) to a folder of your own and say in its `build.zig.zon` where aura3d is:
+Copy [template/](../template) to a folder of your own, remove the `.aura3d` entry from its `build.zig.zon`, and let Zig write the one for GitHub:
 
-```zig
-.aura3d = .{ .path = "../aura3d" },
+```sh
+zig fetch --save git+https://github.com/Aura3D-Team/aura3d
 ```
 
 Pick a `.name`; Zig prints the `.fingerprint` that goes with it. Then `zig build run`, with `-Dnaga=<path>` if you have a naga-cli 31.0.1, or else `cargo` builds one the first time. You need Zig 0.17.1 and SDL3.
@@ -47,6 +47,12 @@ To draw a mesh: `Mesh.upload` puts it on the GPU, a pipeline says how its triang
 
 `-Dgpu=vulkan` (default) or `-Dgpu=wgpu`. The same code and shaders run on both, and every example does. Vulkan 1.3 is the least, and has what WebGPU lacks: mesh shaders, ray queries, a table of all textures, GPU-written draw counts. Ask with `gpu.supports(.ray_queries)`; using one on wgpu is a compile error unless you branch at compile time.
 
+For another GPU layer, write a backend for zender ([how](https://github.com/Aura3D-Team/zender/blob/main/docs/LAYOUT.md#writing-a-backend)) and name it in your main file. The host then draws with it:
+
+```zig
+pub const aura3d_backend = @import("MyBackend.zig");
+```
+
 ## Next steps
 
 | For | Look at |
@@ -67,9 +73,24 @@ Techniques are examples on purpose: copy one and change it. Neither zender nor t
 [zui](https://github.com/Aura3D-Team/zui) makes it, and two files of the examples connect it: they are yours to copy and change.
 
 1. Copy `Interface.zig`, `Painter.zig` and `painter.wgsl` from `examples/common` to your `src`.
-2. Add zui to your `build.zig.zon`, as `.zui = .{ .path = "../zui" }`, and in `build.zig` the module `zui` to the imports and `src/painter.wgsl` to the shaders.
+2. Run `zig fetch --save git+https://github.com/Aura3D-Team/zui`, and in `build.zig` the module `zui` to the imports and `src/painter.wgsl` to the shaders.
 3. Make one with `Interface.create` in `init`, call its `update` in yours, and its `draw` in the last pass over the window's image. The top of `Interface.zig` shows how.
+
+## In a browser
+
+```sh
+zig build run -Dtarget=wasm32-emscripten -Doptimize=small
+```
+
+The same app as a page: `zig-out/web/app.html`, with a `.js` and a `.wasm` next to it. You need the [Emscripten SDK](https://emscripten.org/docs/getting_started/downloads.html), tested with 6.0.13, with `$EMSDK` set as its setup does. It downloads SDL3 and its WebGPU library the first time. Where the SDK belongs to another user, as in a container, also set `EM_CACHE` to a folder of yours, such as `~/.cache/emscripten`. `run` serves the page and opens a browser. On a machine without one, `zig build run ... -- --no_browser` only serves it.
+
+- **WebGPU** has to be on in the browser, and the address has to be `https` or `localhost`. Firefox on Linux wants `dom.webgpu.enabled` in `about:config`. A page without WebGPU says so.
+- **Nothing can wait for the GPU.** `gpu.readBuffer` and `readTexture` are compile errors: use `startReadBuffer`, and `finishRead` in a later frame.
+- **`host.run` never returns**, and what comes after it in `main` does not run.
+- **Files** are not there: put them in the app with `@embedFile`.
+- **One thread.** `loader` and `jobs` work, one after the other, so a large file stops the frame while it is decoded.
+- **No GPU times** in the title, and mistakes in the use of WebGPU come out in the console, not as errors.
 
 ## Shipping
 
-`-Doptimize=ReleaseFast` for speed, `ReleaseSafe` to keep the checks. Assets go in with `@embedFile`, or are read by the app. The libraries build for Windows and Android too, but windows open on Linux only so far: the host needs an SDL3 for the target.
+`-Doptimize=ReleaseFast` for speed, `ReleaseSafe` to keep the checks. Assets go in with `@embedFile`, or are read by the app. The libraries build for Windows and Android too, but windows open only on Linux and in the browser so far: the host needs an SDL3 for the target.

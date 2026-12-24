@@ -94,6 +94,7 @@ const Hdr = struct {
     linear_sampler: Handle(.sampler),
     palette: [7]common.Material,
     items: std.ArrayList(Item) = .empty,
+    batch: common.Batch,
     targets: ?Targets = null,
     camera: aura3d.Camera,
     fly: host.FlyCamera,
@@ -157,6 +158,7 @@ const Hdr = struct {
             .present_pipeline = present_pipeline,
             .linear_sampler = try gpu.sampler(.{ .address = .clamp_to_edge, .mipmap = .nearest }),
             .palette = undefined,
+            .batch = .init(allocator),
             .camera = camera,
             .fly = .init(&camera),
         };
@@ -180,6 +182,7 @@ const Hdr = struct {
         const gpu = context.gpu;
         if (self.targets) |*targets| targets.deinit(gpu);
         self.items.deinit(context.allocator);
+        self.batch.deinit();
         for (&self.palette) |*material| material.deinit(gpu);
         gpu.destroy(self.scene_pipeline) catch {};
         gpu.destroy(self.down_pipeline) catch {};
@@ -232,12 +235,15 @@ const Hdr = struct {
             defer pass.end();
             try pass.setPipeline(self.scene_pipeline);
             try self.lit.begin(gpu, &pass, &self.camera, &lighting, &.{}, &.{});
+            self.batch.clear();
             for (self.items.items, 0..) |item, i| {
                 var model = item.model;
                 // The four coloured lamps circle; the white one stays above.
                 if (i >= 2 and i < 6) model = .trs(lampPosition(@intCast(i - 2), t), .identity, @splat(0.5));
-                try self.lit.draw(&pass, self.lit.shapes.getPtrConst(item.shape), &self.palette[item.material], try self.lit.place(gpu, &.{model}));
+                try self.batch.add(self.lit.shapes.getPtrConst(item.shape), &self.palette[item.material], model);
             }
+            try self.batch.place(gpu, &self.lit, self.camera.frustum());
+            try self.batch.draw(&pass, &self.lit);
         }
 
         if (self.is_bloom_on) {

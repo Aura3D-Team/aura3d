@@ -5,8 +5,6 @@
 struct Draw {
     view_projection: mat4x4f,
     model: mat4x4f,
-    // The upper 3x3 carries normals: transpose(inverse(model)).
-    normal: mat4x4f,
     color: vec4f,
 };
 
@@ -22,7 +20,7 @@ struct Varyings {
 fn vs_main(@builtin(vertex_index) index: u32) -> Varyings {
     var out: Varyings;
     out.clip = draw.view_projection * draw.model * vec4f(meshPosition(index), 1.0);
-    out.normal = (draw.normal * vec4f(meshNormal(index), 0.0)).xyz;
+    out.normal = normalToWorld(draw.model, meshNormal(index));
     out.uv = meshUv(index);
     return out;
 }

@@ -15,6 +15,16 @@ fn meshNormal(index: u32) -> vec3f {
     return vec3f(mesh_normals[3u * index], mesh_normals[3u * index + 1u], mesh_normals[3u * index + 2u]);
 }
 
+// A normal of the mesh in the world, not of length 1. A normal is a cross product of two directions on the surface, so
+// it turns with the cross products of the matrix's columns: right for uneven scales too, without an inverse. For a model
+// matrix that mirrors, those point inwards.
+fn normalToWorld(model: mat4x4f, normal: vec3f) -> vec3f {
+    let x = cross(model[1].xyz, model[2].xyz);
+    let y = cross(model[2].xyz, model[0].xyz);
+    let z = cross(model[0].xyz, model[1].xyz);
+    return (x * normal.x + y * normal.y + z * normal.z) * select(1.0, -1.0, dot(model[0].xyz, x) < 0.0);
+}
+
 fn meshUv(index: u32) -> vec2f {
     return vec2f(mesh_uvs[2u * index], mesh_uvs[2u * index + 1u]);
 }

@@ -55,6 +55,33 @@ pub fn intersectsAabb(self: Frustum, box: Aabb) bool {
     return true;
 }
 
+/// `intersectsAabb` for many boxes, 8 at a time: several times faster. `visible` is as long as `boxes`.
+pub fn cull(self: Frustum, boxes: []const Aabb, visible: []bool) void {
+    const Lanes = @Vector(8, f32);
+    var i: usize = 0;
+    while (i + 8 <= boxes.len) : (i += 8) {
+        // One vector per axis, with that coordinate of all 8.
+        var min: [3]Lanes = undefined;
+        var max: [3]Lanes = undefined;
+        inline for (0..3) |axis| inline for (0..8) |lane| {
+            min[axis][lane] = boxes[i + lane].min[axis];
+            max[axis][lane] = boxes[i + lane].max[axis];
+        };
+        var inside: @Vector(8, bool) = @splat(true);
+        for (self.planes) |plane| {
+            var distance: Lanes = @splat(plane.d);
+            inline for (0..3) |axis| {
+                const positive = if (plane.normal[axis] >= 0) max[axis] else min[axis];
+                distance += positive * @as(Lanes, @splat(plane.normal[axis]));
+            }
+            // As above, so that a box that is not a number stays visible here too.
+            inside = inside & !(distance < @as(Lanes, @splat(0)));
+        }
+        visible[i..][0..8].* = inside;
+    }
+    for (boxes[i..], visible[i..]) |box, *is_visible| is_visible.* = self.intersectsAabb(box);
+}
+
 test "a frustum keeps what is in front of the camera" {
     const projection: Mat4 = .perspective(std.math.pi / 2.0, 1, 0.1, 100);
     const view: Mat4 = .lookAt(.{ 0, 0, 10 }, .{ 0, 0, 0 }, .{ 0, 1, 0 });

@@ -15,6 +15,7 @@ pub const gltf = @import("gltf.zig");
 pub const DebugDraw = @import("DebugDraw.zig");
 pub const jobs = @import("jobs.zig");
 pub const AssetLoader = @import("AssetLoader.zig");
+pub const backend = @import("backend.zig");
 
 /// The window, input and frame loop of the examples. Empty in builds without a window (`-Dwindow=none`).
 pub const host = if (@import("build_options").window != .none) @import("host.zig") else struct {};
@@ -28,4 +29,8 @@ test {
     std.testing.refAllDecls(gltf);
     std.testing.refAllDecls(gltf.animation);
     std.testing.refAllDecls(jobs);
+    // Not their `Gpu`: it has what they lack, as compile errors.
+    inline for (backend.available) |Backend| {
+        inline for (.{ Backend, Backend.Encoder, Backend.RenderPass, Backend.ComputePass }) |T| std.testing.refAllDecls(T);
+    }
 }

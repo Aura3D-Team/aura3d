@@ -7,13 +7,14 @@ Names follow [PROJECT_STANDARDS.md](https://github.com/Aura3D-Team/zlinter/blob/
 1. **Techniques are examples.** Materials, lights, shadows and post-processing are not in zender, and not in the framework either: each is an example that builds it on zender, for users to copy and change. What an example needs and zender lacks is added to zender as a general capability.
 2. **Over zender, not around it.** Everything here draws through `zender.Gpu(Backend)`, so it runs on every backend. A technique that needs more uses `gpu.native()` in its example, not in the framework.
 3. **Examples are small.** `examples/<technique>/main.zig` holds its technique and nothing else. What several share is in `examples/common`, or in the framework when every app needs it.
-4. **Pieces first, the loop on top.** Camera, meshes and images work in any program. The app host (`host.run`) is one more piece: a plain function that runs an example's `init`, `update`, `render` and `deinit`. An app with its own loop uses `host.Window` and `host.Input` without it.
-5. **Math conventions** are zender's, and written down at the top of `src/math.zig`: right-handed, Y up, column-major, reversed depth from 0 to 1.
+4. **The backends are here.** zender and zvkpu do not know each other: `src/backend/` connects them, and only translates.
+5. **Pieces first, the loop on top.** Camera, meshes and images work in any program. The app host (`host.run`) is one more piece: a plain function that runs an example's `init`, `update`, `render` and `deinit`. An app with its own loop uses `host.Window` and `host.Input` without it.
+6. **Math conventions** are zender's, and written down at the top of `src/math.zig`: right-handed, Y up, column-major, reversed depth from 0 to 1.
 
 ## Tree
 
 ```
-build.zig             # the aura3d module, and `run-<name>` for each example
+build.zig             # the aura3d module, `run-<name>` for each example, and pages for the web (`addPage`)
 src/
   root.zig            # public face: re-exports
   math.zig            # vectors, matrices, quaternions, bounds; the conventions
@@ -36,6 +37,11 @@ src/
   shaders/
     mesh.wgsl         # vertex pulling: meshPosition, meshNormal, meshUv, meshColor
     debug_draw.wgsl
+  backend.zig         # what zender draws with: re-exports backend/
+  backend/
+    Vulkan.zig        # over zvkpu
+    Wgpu.zig          # over zvkpu.wgpu
+    translate.zig     # what both translate alike
   host.zig            # the app host: re-exports host/
   host/
     gpu.zig           # the GPU of this build
@@ -46,6 +52,7 @@ src/
     run.zig           # the frame loop: resize, minimize, fullscreen, surface loss, times in the title
     FlyCamera.zig     # right mouse to look, WASD to move
     sdl.h             # what is translated of SDL3
+    page.html         # the page around an app on the web
 examples/
   empty/              # starts the GPU and stops: the workspace builds
   triangle/           # the first triangle, in a window
@@ -58,6 +65,7 @@ examples/
   bench/              # frame rates for quads and lit objects, as a JSON report
   common/             # what several examples share
     lit.wgsl, Lit.zig # bindings, vertex stages, material lookup; and the same on the CPU, with the basic shapes
+    Batch.zig         # objects in any order, culled, and drawn by mesh and material
     pbr.wgsl, tone_map.wgsl
     pbr.zig           # lights and materials
     GltfScene.zig     # a glTF model on the GPU
@@ -67,6 +75,7 @@ examples/
 bench/
   main.zig            # `zig build bench`: math, loading, jobs, an interface, sound, in ReleaseFast
 tests/
+  gpu.zig             # `zig build test-gpu`: every feature on every backend, read back
   fuzz.zig            # `zig build fuzz`: loads damaged files
 template/             # a project of its own, to copy and start from: see GUIDE.md
 tools/

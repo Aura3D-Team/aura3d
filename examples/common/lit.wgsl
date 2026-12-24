@@ -25,12 +25,6 @@ const has_metallic_roughness_map: u32 = 2u;
 const has_normal_map: u32 = 4u;
 const has_emissive_map: u32 = 8u;
 
-struct Instance {
-    model: mat4x4f,
-    // The upper 3x3 carries normals: transpose(inverse(model)).
-    normal: mat4x4f,
-}
-
 @group(1) @binding(0) var<uniform> material: Material;
 @group(1) @binding(1) var base_color_map: texture_2d<f32>;
 @group(1) @binding(2) var metallic_roughness_map: texture_2d<f32>;
@@ -42,7 +36,7 @@ struct Instance {
 @group(2) @binding(1) var<uniform> lighting: Lighting;
 
 // `vs_main` reads the first, `vs_skinned` the others: two layouts of one group.
-@group(3) @binding(0) var<storage, read> instances: array<Instance>;
+@group(3) @binding(0) var<storage, read> instances: array<mat4x4f>; // from the mesh to the world
 @group(3) @binding(0) var<storage, read> joint_matrices: array<mat4x4f>;
 @group(3) @binding(1) var<storage, read> vertex_joints: array<vec2u>; // four u16
 @group(3) @binding(2) var<storage, read> vertex_weights: array<vec4f>;
@@ -55,25 +49,25 @@ struct Varyings {
     @location(3) color: vec4f,
 }
 
-fn placed(index: u32, model: mat4x4f, normal: mat4x4f) -> Varyings {
+fn placed(index: u32, model: mat4x4f) -> Varyings {
     let world = model * vec4f(meshPosition(index), 1.0);
-    return Varyings(frame.view_projection * world, world.xyz, (normal * vec4f(meshNormal(index), 0.0)).xyz, meshUv(index),
-                    meshColor(index));
+    return Varyings(frame.view_projection * world, world.xyz, normalToWorld(model, meshNormal(index)),
+                    meshUv(index), meshColor(index));
 }
 
 @vertex
 fn vs_main(@builtin(vertex_index) index: u32, @builtin(instance_index) instance: u32) -> Varyings {
-    return placed(index, instances[instance].model, instances[instance].normal);
+    return placed(index, instances[instance]);
 }
 
 @vertex
 fn vs_skinned(@builtin(vertex_index) index: u32) -> Varyings {
     let joints = vertex_joints[index];
     let weights = vertex_weights[index];
-    // From the bind pose to the world. Joints rarely scale unevenly, so normals take the same matrix.
+    // From the bind pose to the world.
     let skin = joint_matrices[joints.x & 0xffffu] * weights.x + joint_matrices[joints.x >> 16u] * weights.y
         + joint_matrices[joints.y & 0xffffu] * weights.z + joint_matrices[joints.y >> 16u] * weights.w;
-    return placed(index, skin, skin);
+    return placed(index, skin);
 }
 
 // What to light at this pixel. Discards what the material cuts out. A map that is not there is not read: the branches are

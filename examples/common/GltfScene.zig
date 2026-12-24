@@ -8,6 +8,7 @@ const zender = @import("zender");
 const aura3d = @import("aura3d");
 const pbr = @import("pbr.zig");
 const Lit = @import("Lit.zig");
+const Batch = @import("Batch.zig");
 
 const gltf = aura3d.gltf;
 const Gpu = aura3d.host.Gpu;
@@ -26,6 +27,10 @@ materials: std.ArrayList(pbr.Material) = .empty,
 primitives: std.ArrayList(Primitive) = .empty,
 /// Of the largest skin. Each skin takes as much of the upload ring, so bind groups have one size.
 max_joints: usize = 0,
+/// What has no skin. The parts stay the same, and `update` moves them.
+batch: Batch,
+/// The node of each model in `batch`.
+batch_nodes: std.ArrayList(u32) = .empty,
 
 const Primitive = struct {
     buffers: aura3d.Mesh.Buffers,
@@ -41,7 +46,7 @@ pub const Pipelines = struct { static: Handle(.graphics_pipeline), skinned: Hand
 
 /// Takes `model`, also when this fails.
 pub fn init(gpu: *Gpu, allocator: std.mem.Allocator, model: gltf.Model, lit: *const Lit) !GltfScene {
-    var self: GltfScene = .{ .allocator = allocator, .model = model };
+    var self: GltfScene = .{ .allocator = allocator, .model = model, .batch = .init(allocator) };
     errdefer self.deinit(gpu);
     self.world = try allocator.alloc(Mat4, model.nodes.len);
     model.worldMatrices(self.world);
@@ -91,6 +96,14 @@ pub fn init(gpu: *Gpu, allocator: std.mem.Allocator, model: gltf.Model, lit: *co
         const weights = try gpu.createBuffer(.{ .contents = std.mem.sliceAsBytes(primitive.weights), .label = "weights" });
         self.primitives.items[self.primitives.items.len - 1].skin = .{ .joints = joints, .weights = weights };
     };
+    for (model.order) |index| {
+        // Skins move on their own: their joints take them out of the box of the bind pose.
+        if (model.nodes[index].skin != null) continue;
+        for (self.primitivesOf(model.nodes[index].mesh orelse continue)) |*primitive| {
+            try self.batch_nodes.append(allocator, index);
+            try self.batch.add(&primitive.buffers, &self.materials.items[primitive.material], self.world[index]);
+        }
+    }
     return self;
 }
 
@@ -108,6 +121,8 @@ pub fn deinit(self: *GltfScene, gpu: *Gpu) void {
     self.primitives.deinit(self.allocator);
     self.materials.deinit(self.allocator);
     self.textures.deinit(self.allocator);
+    self.batch.deinit();
+    self.batch_nodes.deinit(self.allocator);
     self.allocator.free(self.world);
     self.model.deinit();
 }
@@ -119,43 +134,35 @@ pub fn update(self: *GltfScene, seconds: f64) void {
         gltf.animation.animate(self.model.nodes, animation, @floatCast(@mod(seconds, @max(animation.duration, 1e-3))));
     }
     self.model.worldMatrices(self.world);
+    for (self.batch.models.items, self.batch_nodes.items) |*model, index| model.* = self.world[index];
 }
 
 /// What of the model the camera can see, into an open pass.
 pub fn draw(self: *GltfScene, gpu: *Gpu, pass: *Gpu.RenderPass, lit: *Lit, pipelines: Pipelines, camera: *const aura3d.Camera, lighting: *const pbr.Lighting) !void {
-    const frustum = camera.frustum();
-    inline for (.{ false, true }) |is_skinned| {
-        try pass.setPipeline(if (is_skinned) pipelines.skinned else pipelines.static);
-        try lit.begin(gpu, pass, camera, lighting, &.{}, &.{});
-        for (self.model.order) |index| {
-            const node = &self.model.nodes[index];
-            const model = self.world[index];
-            const primitives = self.primitivesOf(node.mesh orelse continue);
-            if ((node.skin != null) != is_skinned) continue;
-            if (is_skinned) {
-                const matrices = try gpu.alloc(Mat4, self.max_joints);
-                const skin = &self.model.skins[node.skin.?];
-                gltf.animation.jointMatrices(skin, self.world, matrices.items[0..skin.joints.len]);
-                for (primitives) |*primitive| {
-                    // glTF wants joints on every part of a skinned mesh: one without cannot be placed.
-                    const parts = if (primitive.skin) |*parts| parts else continue;
-                    if (parts.group == null) parts.group = try gpu.createBindGroup(.{ .layout = lit.skin_layout, .entries = &.{
-                        .{ .buffer = .{ .buffer = matrices.buffer, .size = self.max_joints * @sizeOf(Mat4) } },
-                        .{ .buffer = .{ .buffer = parts.joints } },
-                        .{ .buffer = .{ .buffer = parts.weights } },
-                    }, .label = "skin" });
-                    try pass.setBindGroup(3, parts.group.?, &.{matrices.offset});
-                    try lit.draw(pass, &primitive.buffers, &self.materials.items[primitive.material], .{});
-                }
-            } else {
-                var placed: ?aura3d.Mesh.Instances = null;
-                for (primitives) |*primitive| {
-                    // Not for skins: their joints move them out of the box of the bind pose.
-                    if (!frustum.intersectsAabb(primitive.buffers.bounds.box.transform(model))) continue;
-                    if (placed == null) placed = try lit.place(gpu, &.{model});
-                    try lit.draw(pass, &primitive.buffers, &self.materials.items[primitive.material], placed.?);
-                }
-            }
+    try self.batch.place(gpu, lit, camera.frustum());
+    try pass.setPipeline(pipelines.static);
+    try lit.begin(gpu, pass, camera, lighting, &.{}, &.{});
+    try self.batch.draw(pass, lit);
+    if (self.max_joints == 0) return;
+
+    try pass.setPipeline(pipelines.skinned);
+    try lit.begin(gpu, pass, camera, lighting, &.{}, &.{});
+    for (self.model.order) |index| {
+        const node = &self.model.nodes[index];
+        const skin = &self.model.skins[node.skin orelse continue];
+        const primitives = self.primitivesOf(node.mesh orelse continue);
+        const matrices = try gpu.alloc(Mat4, self.max_joints);
+        gltf.animation.jointMatrices(skin, self.world, matrices.items[0..skin.joints.len]);
+        for (primitives) |*primitive| {
+            // glTF wants joints on every part of a skinned mesh: one without cannot be placed.
+            const parts = if (primitive.skin) |*parts| parts else continue;
+            if (parts.group == null) parts.group = try gpu.createBindGroup(.{ .layout = lit.skin_layout, .entries = &.{
+                .{ .buffer = .{ .buffer = matrices.buffer, .size = self.max_joints * @sizeOf(Mat4) } },
+                .{ .buffer = .{ .buffer = parts.joints } },
+                .{ .buffer = .{ .buffer = parts.weights } },
+            }, .label = "skin" });
+            try pass.setBindGroup(3, parts.group.?, &.{matrices.offset});
+            try lit.draw(pass, &primitive.buffers, &self.materials.items[primitive.material], .{});
         }
     }
 }
