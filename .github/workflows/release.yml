@@ -1,0 +1,43 @@
+name: Release
+
+# Publishes a GitHub release for a pushed version tag, with its part of CHANGELOG.md as the description. zlinter, zvkpu,
+# zender, zui and zound call it from their own .github/workflows/release.yml.
+
+on:
+  workflow_call:
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  release:
+    name: Release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        # Not actions/checkout: see zig.yml.
+        run: git clone --quiet --depth 1 --branch "$GITHUB_REF_NAME" "https://github.com/$GITHUB_REPOSITORY.git" package
+
+      - name: Read the changelog
+        run: |
+          set -eo pipefail
+          version=${GITHUB_REF_NAME#v}
+          grep -qF ".version = \"$version\"," package/build.zig.zon ||
+            { echo "::error::build.zig.zon does not say version $version" >&2; exit 1; }
+          awk -v heading="## [$version]" '/^## / { found = index($0, heading) == 1; next } found' \
+            package/CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md ||
+            { echo "::error::CHANGELOG.md says nothing under ## [$version]" >&2; exit 1; }
+          cat notes.md
+
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "$GITHUB_REF_NAME" \
+            --notes-file notes.md

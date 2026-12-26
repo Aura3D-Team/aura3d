@@ -38,6 +38,8 @@ Whoever is used goes first, since its commit has to be on GitHub before another 
 
 Start at the package that changed. A release is the same with tags: raise `.version` in `build.zig.zon`, bring `CHANGELOG.md` up to date, commit, tag, push, and give the script the tag instead of `main`.
 
+Pushing a tag such as `v0.1.0` to zlinter, zvkpu, zender, zui or zound also publishes a GitHub release, described by the `## [0.1.0]` part of `CHANGELOG.md`. It fails when `build.zig.zon` names another version or the changelog has no such part. It does not run the tests: wait for a green CI on the commit before tagging it.
+
 ## CI
 
 `.github/workflows/zig.yml` checks all six: the standard, tests on Linux and Windows, the build on macOS, cross-compiling, the GPU tests on a CPU driver. The other repositories call it from their `ci.yml`, with the versions their manifests name. `zig-nightly.yml` checks each against the latest `main` of the others. The organization needs two secrets, listed at the top of `zig.yml`.
