@@ -3,6 +3,7 @@
 
 const std = @import("std");
 const Emscripten = @import("zvkpu").Emscripten;
+const canLink = @import("zvkpu").canLink;
 
 /// The GPU layer the app host runs on.
 pub const Gpu = enum { vulkan, wgpu };
@@ -44,7 +45,8 @@ pub fn build(b: *std.Build) !void {
     const target = b.standardTargetOptions(.{});
     const optimize = b.standardOptimizeOption(.{});
     const is_web = target.result.os.tag == .emscripten;
-    const gpu = b.option(Gpu, "gpu", "The GPU layer of the app host (default: vulkan, and wgpu for the web)") orelse if (is_web) Gpu.wgpu else .vulkan;
+    const gpu = b.option(Gpu, "gpu", "The GPU layer of the app host (default: vulkan, and wgpu for macOS and the web)") orelse
+        if (is_web or target.result.os.tag == .macos) Gpu.wgpu else .vulkan;
     const window = b.option(
         Window,
         "window",
@@ -74,12 +76,13 @@ pub fn build(b: *std.Build) !void {
     if (is_web) b.addNamedLazyPath("web_js", zvkpu.namedLazyPath("web_js"));
     // Not for apps: they need neither these nor zui and zound, which only these use.
     if (b.isRoot()) {
-        addExamples(framework);
+        if (canLink(b, target)) addExamples(framework);
         addTools(framework);
     }
 
     const tests = framework.finish(b.addTest(.{ .root_module = framework.aura3d }));
     b.step("test", "Run the unit tests").dependOn(&b.addRunArtifact(tests).step);
+    if (!is_web and canLink(b, target)) b.getInstallStep().dependOn(&tests.step);
 
     const docs = b.addInstallDirectory(.{
         .source_dir = b.addLibrary(.{ .name = "aura3d", .root_module = framework.aura3d }).getEmittedDocs(),
@@ -224,7 +227,7 @@ const Framework = struct {
 fn addTools(framework: Framework) void {
     const b = framework.b;
     const target = framework.options.target;
-    const gpu_tests = framework.finish(b.addTest(.{ .root_module = b.createModule(.{
+    const gpu_tests = b.createModule(.{
         .root_source_file = b.path("tests/gpu.zig"),
         .target = target,
         .optimize = framework.options.optimize,
@@ -239,8 +242,16 @@ fn addTools(framework: Framework) void {
                 "tests/shaders/rays.wgsl",
             }) },
         },
-    }) }));
-    b.step("test-gpu", "Draw and compute on every backend, and check what comes out").dependOn(&b.addRunArtifact(gpu_tests).step);
+    });
+    if (!canLink(b, target)) {
+        for ([_]*std.Build.Module{ framework.aura3d, gpu_tests }) |root|
+            b.getInstallStep().dependOn(&b.addTest(.{ .root_module = root, .emit_object = true }).step);
+        return;
+    }
+    const gpu_test = framework.finish(b.addTest(.{ .root_module = gpu_tests }));
+    b.step("test-gpu", "Draw and compute on every backend, and check what comes out").dependOn(&b.addRunArtifact(gpu_test).step);
+    // So that cross-compiling checks all the code. A page cannot run them.
+    if (framework.options.emscripten == null) b.getInstallStep().dependOn(&gpu_test.step);
 
     const zui = b.lazyDependency("zui", .{ .target = target, .optimize = .ReleaseFast }) orelse return;
     const Tool = struct { step: []const u8, about: []const u8, file: []const u8, optimize: std.builtin.Optimize };

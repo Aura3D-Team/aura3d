@@ -40,4 +40,4 @@ Start at the package that changed. A release is the same with tags: raise `.vers
 
 ## CI
 
-`.github/workflows/zig.yml` checks all six: the standard, tests, cross-compiling, the GPU tests on a CPU driver. The other repositories call it from their `ci.yml`, with the versions their manifests name. `zig-nightly.yml` checks each against the latest `main` of the others. The organization needs two secrets, listed at the top of `zig.yml`.
+`.github/workflows/zig.yml` checks all six: the standard, tests on Linux and Windows, the build on macOS, cross-compiling, the GPU tests on a CPU driver. The other repositories call it from their `ci.yml`, with the versions their manifests name. `zig-nightly.yml` checks each against the latest `main` of the others. The organization needs two secrets, listed at the top of `zig.yml`.

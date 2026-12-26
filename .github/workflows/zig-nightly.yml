@@ -14,7 +14,7 @@ jobs:
     with:
       repository: zlinter
       ref: main
-      targets: x86_64-windows-gnu
+      targets: x86_64-windows-gnu aarch64-macos
     secrets: inherit
 
   # The parser of the Zig that builds it is what reads the code, so it has to be ready before the others move on.
@@ -24,7 +24,7 @@ jobs:
       repository: zlinter
       ref: main
       zig: master
-      targets: x86_64-windows-gnu
+      targets: x86_64-windows-gnu aarch64-macos
     secrets: inherit
 
   zvkpu:
@@ -33,6 +33,7 @@ jobs:
       repository: zvkpu
       ref: main
       siblings: zlinter
+      targets: x86_64-windows-gnu aarch64-macos aarch64-linux-android
       gpu-tests: true
       bench: true
     secrets: inherit
@@ -43,7 +44,7 @@ jobs:
       repository: zound
       ref: main
       siblings: zlinter
-      targets: x86_64-windows-gnu wasm32-wasi
+      targets: x86_64-windows-gnu aarch64-macos aarch64-linux-android wasm32-wasi
     secrets: inherit
 
   zui:
@@ -52,7 +53,7 @@ jobs:
       repository: zui
       ref: main
       siblings: zlinter
-      targets: x86_64-windows-gnu aarch64-linux-android wasm32-wasi
+      targets: x86_64-windows-gnu aarch64-macos aarch64-linux-android wasm32-wasi
     secrets: inherit
 
   zender:
@@ -62,7 +63,7 @@ jobs:
       ref: main
       siblings: zlinter
       build-args: -Dnaga=/usr/local/bin/naga
-      targets: x86_64-windows-gnu aarch64-linux-android wasm32-wasi
+      targets: x86_64-windows-gnu aarch64-macos aarch64-linux-android wasm32-wasi
     secrets: inherit
 
   aura3d:
@@ -73,5 +74,5 @@ jobs:
       siblings: zlinter zvkpu zender zui zound
       build-args: -Dnaga=/usr/local/bin/naga
       gpu-tests: true
-      targets: x86_64-windows-gnu aarch64-linux-android wasm32-emscripten
+      targets: x86_64-windows-gnu aarch64-macos aarch64-linux-android wasm32-emscripten
     secrets: inherit

@@ -11,9 +11,10 @@ name: Zig
 # Secrets, set once for the organization:
 # - DOCKERHUB_USERNAME, DOCKERHUB_TOKEN: pull the vulkan-dev image.
 #
-# The jobs run in the vulkan-dev image, the same environment as local development: Vulkan SDK with validation layers,
+# The job `zig` runs in the vulkan-dev image, the same environment as local development: Vulkan SDK with validation layers,
 # lavapipe, naga and the Android NDK. Only Zig is installed here, at the version of `minimum_zig_version` unless the
-# caller names another.
+# caller names another. The job `native` builds and tests on a real Windows machine, and
+# builds on a real Mac.
 
 on:
   workflow_call:
@@ -41,11 +42,13 @@ on:
         type: string
         default: ""
       targets:
-        description: Targets cross-compiled with `zig build`, separated by spaces.
+        description: >-
+          Targets cross-compiled with `zig build`, separated by spaces. That compiles the tests too. macOS programs link
+          only on a Mac, so for them this checks the code.
         type: string
-        default: x86_64-windows-gnu aarch64-linux-android
+        default: x86_64-windows-gnu aarch64-macos aarch64-linux-android
       gpu-tests:
-        description: Also run `zig build test-gpu`, on lavapipe.
+        description: Also run `zig build test-gpu`, on lavapipe, and on Windows with what that machine has.
         type: boolean
         default: false
       bench:
@@ -82,16 +85,27 @@ jobs:
       ARGS: ${{ inputs.build-args }}
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          repository: Aura3D-Team/${{ env.REPOSITORY }}
-          ref: ${{ inputs.ref }}
-          # Into a folder of its own, next to the siblings.
-          path: ${{ env.REPOSITORY }}
-          persist-credentials: false
+      - &checkout
+        name: Checkout
+        # Not actions/checkout, which cannot read SHA-256 repositories: https://github.com/actions/checkout/issues/1843
+        # Into a folder of its own, next to the siblings.
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          set -eo pipefail
+          git config --global core.autocrlf false # Windows would change the line ends
+          git clone --quiet "https://github.com/Aura3D-Team/$REPOSITORY.git" "$REPOSITORY"
+          cd "$REPOSITORY"
+          if [ -n "$REF" ]; then
+            git checkout --quiet "$REF"
+          else
+            git fetch --quiet origin "$GITHUB_REF"
+            git checkout --quiet "$GITHUB_SHA"
+          fi
+          git log -1 --format="$REPOSITORY at %h: %s"
 
-      - name: Checkout siblings
+      - &siblings
+        name: Checkout siblings
         if: inputs.siblings != ''
         env:
           SIBLINGS: ${{ inputs.siblings }}
@@ -105,7 +119,8 @@ jobs:
           done
           echo "FORKS=$forks" >> "$GITHUB_ENV"
 
-      - name: Read the Zig version
+      - &version
+        name: Read the Zig version
         id: zig
         env:
           ZIG: ${{ inputs.zig }}
@@ -115,7 +130,8 @@ jobs:
           [ -n "$version" ] || { echo "::error::no minimum_zig_version in $REPOSITORY/build.zig.zon" >&2; exit 1; }
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
-      - name: Set up Zig
+      - &setup
+        name: Set up Zig
         # Also caches the global Zig cache between runs. https://github.com/mlugg/setup-zig
         uses: mlugg/setup-zig@v2
         with:
@@ -127,15 +143,20 @@ jobs:
         working-directory: ${{ env.REPOSITORY }}
         run: zig build lint $ARGS $FORKS
 
-      - name: Build
+      - &build
+        name: Build
         working-directory: ${{ env.REPOSITORY }}
         run: zig build $ARGS $FORKS
 
-      - name: Unit tests
+      - &test
+        name: Unit tests
+        if: runner.os != 'macOS' # there building is enough
         working-directory: ${{ env.REPOSITORY }}
         run: zig build test $ARGS $FORKS
 
-      - name: Unit tests without memory
+      - &test-leaks
+        name: Unit tests without memory
+        if: runner.os != 'macOS' # there building is enough
         # zlinter's test runner: each allocation of each test fails once, and nothing may leak or crash.
         working-directory: ${{ env.REPOSITORY }}
         run: zig build test-leaks $ARGS $FORKS
@@ -144,12 +165,20 @@ jobs:
         working-directory: ${{ env.REPOSITORY }}
         env:
           TARGETS: ${{ inputs.targets }}
-        # Android finds the NDK through ANDROID_NDK_HOME, which the image sets.
+        # Zig has no libc for Android: it is told where the NDK of the image has it.
         run: |
           set -eo pipefail
           for target in $TARGETS; do
             echo "::group::$target"
-            zig build -Dtarget="$target" $ARGS $FORKS
+            libc=""
+            case $target in *-android)
+              usr=$ANDROID_NDK_HOME/toolchains/llvm/prebuilt/linux-x86_64/sysroot/usr
+              printf '%s=%s\n' include_dir "$usr/include" sys_include_dir "$usr/include/$target" \
+                crt_dir "$usr/lib/$target/29" cc_dir "$usr/lib/$target/29" \
+                msvc_lib_dir "" kernel32_lib_dir "" darwin_sdk_dir "" > "$RUNNER_TEMP/libc.txt"
+              libc="--libc $RUNNER_TEMP/libc.txt"
+            esac
+            zig build -Dtarget="$target" $libc $ARGS $FORKS
             echo "::endgroup::"
           done
 
@@ -180,3 +209,33 @@ jobs:
           name: metrics-${{ inputs.repository || github.event.repository.name }}
           path: metrics.json
           if-no-files-found: error
+
+  native:
+    name: ${{ matrix.system }}
+    strategy:
+      # One system says nothing about the other.
+      fail-fast: false
+      matrix:
+        system: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 45
+
+    env:
+      REPOSITORY: ${{ inputs.repository || github.event.repository.name }}
+      # Not `build-args`: they name files of the image. These machines have no SDL3, and cargo builds naga.
+      ARGS: ${{ fromJSON('{"aura3d":"-Dwindow=none","zound":"-Ddevice=none"}')[inputs.repository || github.event.repository.name] || '' }}
+
+    steps:
+      - *checkout
+      - *siblings
+      - *version
+      - *setup
+      - *build
+      - *test
+      - *test-leaks
+
+      - name: GPU tests
+        # WebGPU on Direct3D, and Vulkan where there is a driver.
+        if: inputs.gpu-tests && runner.os != 'macOS'
+        working-directory: ${{ env.REPOSITORY }}
+        run: zig build test-gpu $ARGS $FORKS

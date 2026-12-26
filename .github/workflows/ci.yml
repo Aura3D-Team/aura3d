@@ -13,5 +13,5 @@ jobs:
     with:
       build-args: -Dnaga=/usr/local/bin/naga
       gpu-tests: true
-      targets: x86_64-windows-gnu aarch64-linux-android wasm32-emscripten
+      targets: x86_64-windows-gnu aarch64-macos aarch64-linux-android wasm32-emscripten
     secrets: inherit

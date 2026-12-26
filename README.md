@@ -69,7 +69,7 @@ Needs Zig 0.17.1, and SDL3 (found through pkg-config). The build downloads the o
 | `-Dgpu=vulkan` or `-Dgpu=wgpu` | what the examples draw with |
 | `-Dwindow=sdl3` or `-Dwindow=none` | without a window only the libraries build. The default when cross-compiling |
 | `-Dnaga=<path>` | a naga-cli of your own, instead of a build by `cargo` |
-| `-Dtarget=...`, `-Dandroid_ndk=<path>` | cross-compiles for Windows and Android. Windows open on Linux only so far |
+| `-Dtarget=...`, `-Dandroid_ndk=<path>` | cross-compiles for Windows and Android, and checks the code for macOS, whose programs link only on a Mac. Windows open on Linux and the web only so far |
 | `-Dtarget=wasm32-emscripten` | makes pages in `zig-out/web`. Needs the Emscripten SDK, and `$EMSDK` set |
 | `AURA3D_FRAMES=<n>` | an example ends after n frames |
 

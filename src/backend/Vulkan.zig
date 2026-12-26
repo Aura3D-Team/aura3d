@@ -100,7 +100,7 @@ fn start(self: *Vulkan, allocator: std.mem.Allocator, io: std.Io, options: desc.
     errdefer self.instance.deinit();
     const vki = self.instance.proxy();
     self.surface = if (options.window) |window| try zvkpu.surface.create(&self.instance, translate.window(window.native)) else .null;
-    errdefer vki.destroySurfaceKHR(self.surface, null);
+    errdefer if (self.surface != .null) vki.destroySurfaceKHR(self.surface, null); // without a window it is not loaded
 
     {
         var arena: std.heap.ArenaAllocator = .init(allocator);

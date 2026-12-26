@@ -1,6 +1,6 @@
 //! What zender draws with: its backends over zvkpu. An app may bring one of its own instead, see docs/GUIDE.md.
 
-const is_web = @import("zvkpu").wgpu.is_web;
+const builtin = @import("builtin");
 
 /// Vulkan: the modern tier.
 pub const Vulkan = @import("backend/Vulkan.zig");
@@ -14,4 +14,8 @@ pub const Wgpu = @import("backend/Wgpu.zig");
 ///     if (App(Backend).init(allocator, io)) |app| return app.run() else |err| log.warn("{t}", .{err});
 /// }
 /// ```
-pub const available = if (is_web) .{Wgpu} else .{ Vulkan, Wgpu };
+pub const available = switch (builtin.os.tag) {
+    // Neither has a Vulkan driver of its own. WebGPU runs on Metal there.
+    .emscripten, .macos => .{Wgpu},
+    else => .{ Vulkan, Wgpu },
+};

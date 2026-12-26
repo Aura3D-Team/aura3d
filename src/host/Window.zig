@@ -1,8 +1,8 @@
 //! A window through SDL3, and the events that reach it. Gives zender the native handles it draws into, and keeps
 //! `Input` up to date.
 //!
-//! Desktop Linux (X11 and Wayland), Windows and the web, where the window is the page; Android and macOS take the same
-//! calls once SDL is built for them.
+//! Desktop Linux (X11 and Wayland), Windows, macOS and the web, where the window is the page. Android takes the same
+//! calls once SDL is built for it.
 
 const Window = @This();
 
@@ -17,6 +17,8 @@ const log = std.log.scoped(.aura3d_window);
 pub const is_web = builtin.os.tag == .emscripten;
 
 handle: *sdl.SDL_Window,
+/// macOS: what `native` draws into.
+metal_view: sdl.SDL_MetalView = null,
 /// Sees every event before `Input` does: an interface.
 filter: ?Filter = null,
 
@@ -69,13 +71,14 @@ pub fn init(options: Options) Error!Window {
 }
 
 pub fn deinit(self: *Window) void {
+    if (self.metal_view != null) sdl.SDL_Metal_DestroyView(self.metal_view);
     sdl.SDL_DestroyWindow(self.handle);
     sdl.SDL_QuitSubSystem(sdl.SDL_INIT_VIDEO);
     self.* = undefined;
 }
 
 /// The handles zender draws into, for the window system SDL chose.
-pub fn native(self: *const Window) Error!zender.surface.NativeWindow {
+pub fn native(self: *Window) Error!zender.surface.NativeWindow {
     const properties = sdl.SDL_GetWindowProperties(self.handle);
     if (is_web) return .{ .canvas = std.mem.span(sdl.SDL_GetStringProperty(properties, sdl.SDL_PROP_WINDOW_EMSCRIPTEN_CANVAS_ID_STRING, "#canvas")) };
     const driver = std.mem.span(sdl.SDL_GetCurrentVideoDriver() orelse return error.UnknownWindowSystem);
@@ -94,6 +97,10 @@ pub fn native(self: *const Window) Error!zender.surface.NativeWindow {
     if (std.mem.eql(u8, driver, "android")) return .{
         .android = pointer(properties, sdl.SDL_PROP_WINDOW_ANDROID_WINDOW_POINTER) orelse return error.UnknownWindowSystem,
     };
+    if (std.mem.eql(u8, driver, "cocoa")) {
+        if (self.metal_view == null) self.metal_view = sdl.SDL_Metal_CreateView(self.handle);
+        return .{ .metal_layer = sdl.SDL_Metal_GetLayer(self.metal_view) orelse return error.UnknownWindowSystem };
+    }
     log.err("zender cannot draw into a {s} window", .{driver});
     return error.UnknownWindowSystem;
 }
