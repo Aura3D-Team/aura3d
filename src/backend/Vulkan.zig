@@ -175,11 +175,13 @@ pub fn supports(self: *const Vulkan, feature: Capabilities.Feature) bool {
     };
 }
 
-pub fn supportsFormat(self: *const Vulkan, format: TextureFormat, use: []const u8) bool {
+pub fn supportsFormat(self: *const Vulkan, format: TextureFormat, use: TextureFormat.Use) bool {
     const features = zvkpu.memory.Image.formatFeatures(&self.device, vkFormat(format));
-    if (std.mem.eql(u8, use, "sampled")) return features.sampled_image;
-    if (std.mem.eql(u8, use, "storage")) return features.storage_image;
-    return features.color_attachment or features.depth_stencil_attachment;
+    return switch (use) {
+        .sampled => features.sampled_image,
+        .storage => features.storage_image,
+        .target => features.color_attachment or features.depth_stencil_attachment,
+    };
 }
 
 // Resources

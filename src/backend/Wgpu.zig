@@ -81,19 +81,20 @@ pub fn supports(_: *const Wgpu, _: Capabilities.Feature) bool {
     return true;
 }
 
-pub fn supportsFormat(self: *const Wgpu, format: TextureFormat, use: []const u8) bool {
+pub fn supportsFormat(self: *const Wgpu, format: TextureFormat, use: TextureFormat.Use) bool {
     const compressed: ?c.WGPUFeatureName = switch (format) {
         .astc_4x4_unorm, .astc_4x4_srgb => c.WGPUFeatureName_TextureCompressionASTC,
         else => if (format.blockSize() > 1) c.WGPUFeatureName_TextureCompressionBC else null,
     };
-    if (std.mem.eql(u8, use, "sampled")) return if (compressed) |feature| self.device.has(feature) else true;
-    if (std.mem.eql(u8, use, "storage")) return switch (format) {
-        .rgba8_unorm, .rgba16_float, .r32_uint, .r32_float, .rg32_float, .rgba32_float => true,
-        .bgra8_unorm => self.device.has(c.WGPUFeatureName_BGRA8UnormStorage),
-        else => false,
+    return switch (use) {
+        .sampled => if (compressed) |feature| self.device.has(feature) else true,
+        .storage => switch (format) {
+            .rgba8_unorm, .rgba16_float, .r32_uint, .r32_float, .rg32_float, .rgba32_float => true,
+            .bgra8_unorm => self.device.has(c.WGPUFeatureName_BGRA8UnormStorage),
+            else => false,
+        },
+        .target => if (format == .rg11b10_float) self.device.has(c.WGPUFeatureName_RG11B10UfloatRenderable) else compressed == null,
     };
-    if (format == .rg11b10_float) return self.device.has(c.WGPUFeatureName_RG11B10UfloatRenderable);
-    return compressed == null;
 }
 
 // Resources
@@ -641,7 +642,7 @@ pub const Encoder = struct {
     }
 
     pub fn generateMips(self: *Encoder, texture: *const Texture) (Error || error{Unsupported})!void {
-        if (!self.backend.supportsFormat(texture.info.format, "target")) return error.Unsupported;
+        if (!self.backend.supportsFormat(texture.info.format, .target)) return error.Unsupported;
         try self.backend.mipmaps.generate(self.handle, texture.handle);
     }
 
