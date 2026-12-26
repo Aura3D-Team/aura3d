@@ -120,7 +120,7 @@ fn start(self: *Vulkan, allocator: std.mem.Allocator, io: std.Io, options: desc.
     errdefer self.device.deinit();
     self.queue = try .init(io, &self.device, self.device.queues.graphics);
     errdefer self.queue.deinit();
-    self.memory = .init(allocator, io, &self.device, native.memory);
+    self.memory = .init(allocator, &self.device, native.memory);
     errdefer self.memory.deinit();
     self.descriptors = try .init(allocator, &self.device, native.descriptors);
     errdefer self.descriptors.deinit();
